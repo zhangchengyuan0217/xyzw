@@ -61,6 +61,7 @@
           ></template>
           登录并获取角色
         </NButton>
+        <p v-if="noGameRoles" class="no-roles-hint">当前手机号没有游戏角色</p>
       </div>
     </template>
 
@@ -186,6 +187,7 @@ const backToLogin = () => {
   originalBinData.value = null;
 };
 const activeLoginMatchId = ref("");
+const noGameRoles = ref(false);
 const currentCombUser = ref<Record<string, unknown> | null>(null);
 const saveCombUser = ref(false);
 let cooldownTimer: ReturnType<typeof setInterval> | null = null;
@@ -256,6 +258,7 @@ const sendVerificationCode = async () => {
   if (!requirePhone() || cooldownSeconds.value > 0) return;
 
   isSendingCode.value = true;
+  noGameRoles.value = false;
   activeLoginMatchId.value = `${Date.now()}_${createRandomHex(16)}`;
   try {
     const response = await fetch(
@@ -324,6 +327,7 @@ const loginWithVerificationCode = async () => {
   }
 
   isLoggingIn.value = true;
+  noGameRoles.value = false;
   try {
     const payload = {
       gameId: GAME_ID,
@@ -368,7 +372,13 @@ const loginWithVerificationCode = async () => {
     const data = ensureSuccess(await response.json(), "登录失败");
     if (!data?.combUser) throw new Error("登录响应缺少用户凭据");
     currentCombUser.value = data.combUser;
-    await loadRoles(createGameLoginBuffer(data.combUser));
+    const roleStatus = await loadRoles(createGameLoginBuffer(data.combUser));
+    if (roleStatus === "empty") {
+      noGameRoles.value = true;
+      message.warning("当前手机号没有游戏角色");
+      return;
+    }
+    if (roleStatus !== "ready") return;
     message.success("登录成功，请选择需要添加的角色");
   } catch (error: any) {
     message.error(`登录失败：${error.message || error}`);
@@ -378,14 +388,18 @@ const loginWithVerificationCode = async () => {
 };
 
 const loadRoles = async (bin: Uint8Array) => {
+  let roleStatus: "ready" | "empty" | "failed" = "failed";
   try {
     const list = JSON.parse(await getServerList(bin.buffer));
-    serverListData.value =
+    const roles =
       list && typeof list === "object"
-        ? Object.values(list).sort(
-            (left: any, right: any) => right.power - left.power,
+        ? Object.values(list).filter(
+            (role) => role && typeof role === "object",
           )
         : [];
+    roles.sort((left: any, right: any) => right.power - left.power);
+    serverListData.value = roles;
+    roleStatus = roles.length > 0 ? "ready" : "empty";
   } catch (error) {
     console.error("Failed to get server list", error);
     serverListData.value = [];
@@ -400,6 +414,8 @@ const loadRoles = async (bin: Uint8Array) => {
   } catch (error: any) {
     throw new Error(`登录凭据解析失败：${error.message || error}`);
   }
+
+  return roleStatus;
 };
 
 const getServerInfo = (serverId: string | number) => {
@@ -552,6 +568,12 @@ onUnmounted(clearCooldown);
 }
 .login-actions {
   margin-top: calc(var(--spacing-md) * -1);
+}
+.no-roles-hint {
+  margin: 0;
+  color: var(--warning-color, #d48806);
+  font-size: var(--font-size-sm);
+  text-align: center;
 }
 .role-row {
   display: flex;
