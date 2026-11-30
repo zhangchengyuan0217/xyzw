@@ -92,6 +92,7 @@
 import { Refresh, Scan } from "@vicons/ionicons5";
 import { NButton, NIcon, useMessage } from "naive-ui";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import useIndexedDB from "@/hooks/useIndexedDB";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   buildLoginBin,
@@ -104,6 +105,7 @@ import { getServerList, getTokenId, transformToken } from "@/utils/token";
 // 定义事件
 const emit = defineEmits(["cancel", "ok", "picking"]);
 const tokenStore = useTokenStore();
+const { storeArrayBuffer } = useIndexedDB();
 
 const message = useMessage();
 const isImporting = ref(false);
@@ -191,6 +193,10 @@ const addSelectedRole = async (roleInfo: any, quiet = false) => {
     const newBinBuffer = buildRoleBin(originalBinData.value, roleInfo.serverId);
     const tokenId = getTokenId(newBinBuffer);
     const roleToken = await transformToken(newBinBuffer);
+    const saved = await storeArrayBuffer(tokenId, newBinBuffer);
+    if (!saved) {
+      throw new Error("保存BIN数据到本地失败，请检查浏览器存储空间或权限");
+    }
     const roleName = roleInfo.name || `角色_${roleInfo.roleId}`;
 
     let sid = Number(roleInfo.serverId);

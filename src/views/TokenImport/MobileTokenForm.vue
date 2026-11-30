@@ -108,6 +108,7 @@ import {
   useMessage,
 } from "naive-ui";
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
+import useIndexedDB from "@/hooks/useIndexedDB";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   buildLoginBin,
@@ -122,6 +123,7 @@ import { getServerList, getTokenId, transformToken } from "@/utils/token";
 const emit = defineEmits(["cancel", "ok", "picking"]);
 const message = useMessage();
 const tokenStore = useTokenStore();
+const { storeArrayBuffer } = useIndexedDB();
 
 const HORTOR_PROXY_PREFIX = "/api/hortor";
 const HORTOR_UCENTER_PROXY_PREFIX = "/api/hortor-ucenter";
@@ -435,6 +437,10 @@ const addSelectedRole = async (roleInfo: any, quiet = false) => {
     const buffer = buildRoleBin(originalBinData.value, roleInfo.serverId);
     const tokenId = getTokenId(buffer);
     const token = await transformToken(buffer);
+    const saved = await storeArrayBuffer(tokenId, buffer);
+    if (!saved) {
+      throw new Error("保存BIN数据到本地失败，请检查浏览器存储空间或权限");
+    }
     const { roleIndex, serverNumber } = getServerInfo(roleInfo.serverId);
     const roleName = roleInfo.name || `角色_${roleInfo.roleId}`;
     const name = (importForm.nameTemplate || "{name}-{index}-{id}")

@@ -604,46 +604,67 @@ const refreshToken = async (token) => {
       });
 
       message.success("Token刷新成功");
-    } else if (token.combUser || token.importMethod === "wxForceLogout") {
-      if (!token.combUser) {
-        throw new Error("该账号未保存 combUser，无法自动刷新");
-      }
-      const refreshed = await refreshTokenFromCombUser(token.combUser, {
-        serverId: token.serverId,
-        roleIndex: token.roleIndex,
-        roleId: token.roleId,
-      });
-      tokenStore.updateToken(token.id, {
-        token: refreshed.token,
-        serverId: refreshed.role.serverId,
-        roleId: refreshed.role.roleId,
-        roleIndex: roleIndexFromServerId(refreshed.role.serverId),
-        lastRefreshed: Date.now(),
-      });
-      message.success("combUser Token刷新成功");
     } else if (
       token.importMethod === "wxQrcode" ||
       token.importMethod === "bin" ||
-      token.importMethod === "mobile"
+      token.importMethod === "mobile" ||
+      token.combUser ||
+      token.importMethod === "wxForceLogout"
     ) {
-      let userToken = await getArrayBuffer(token.id);
-      let usedOldKey = false;
-      if (!userToken) {
-        userToken = await getArrayBuffer(token.name);
-        usedOldKey = true;
+      let refreshed = false;
+      const canUseStoredBin =
+        token.importMethod === "wxQrcode" ||
+        token.importMethod === "bin" ||
+        token.importMethod === "mobile";
+      if (canUseStoredBin) {
+        try {
+          let userToken = await getArrayBuffer(token.id);
+          let usedOldKey = false;
+          if (!userToken) {
+            userToken = await getArrayBuffer(token.name);
+            usedOldKey = true;
+          }
+          if (userToken) {
+            const newToken = await transformToken(userToken);
+            tokenStore.updateToken(token.id, {
+              token: newToken,
+              lastRefreshed: Date.now(),
+            });
+            if (usedOldKey) {
+              await storeArrayBuffer(token.id, userToken);
+              await deleteArrayBuffer(token.name);
+            }
+            refreshed = true;
+            message.success("Token刷新成功");
+          }
+        } catch (error) {
+          console.warn("本地BIN刷新失败，改用登录凭据:", error);
+        }
       }
-      if (userToken) {
-        const newToken = await transformToken(userToken);
+
+      if (!refreshed && token.combUser) {
+        const refreshedToken = await refreshTokenFromCombUser(token.combUser, {
+          serverId: token.serverId,
+          roleIndex: token.roleIndex,
+          roleId: token.roleId,
+        });
         tokenStore.updateToken(token.id, {
-          token: newToken,
+          token: refreshedToken.token,
+          serverId: refreshedToken.role.serverId,
+          roleId: refreshedToken.role.roleId,
+          roleIndex: roleIndexFromServerId(refreshedToken.role.serverId),
           lastRefreshed: Date.now(),
         });
-        if (usedOldKey) {
-          await storeArrayBuffer(token.id, userToken);
-          await deleteArrayBuffer(token.name);
-          console.log("已迁移IndexedDB数据:", token.name, "->", token.id);
-        }
+        refreshed = true;
         message.success("Token刷新成功");
+      }
+
+      if (!refreshed) {
+        throw new Error(
+          canUseStoredBin
+            ? "未找到可用的本地BIN或登录凭据，请重新登录"
+            : "该账号未保存登录凭据，无法自动刷新",
+        );
       }
     } else {
       dialog.info({

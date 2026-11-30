@@ -397,55 +397,66 @@ export const useTokenStore = defineStore("tokens", () => {
           wsLogger.info(`从URL获取token成功: ${gameToken.name}`);
           refreshSuccess = true;
         }
-      } else if (gameToken.combUser) {
-        const refreshed = await refreshTokenFromCombUser(
-          gameToken.combUser as any,
-          {
-            serverId: gameToken.serverId,
-            roleIndex: gameToken.roleIndex,
-            roleId: gameToken.roleId,
-          },
-        );
-        updateToken(tokenId, {
-          ...gameToken,
-          token: refreshed.token,
-          serverId: refreshed.role.serverId,
-          roleId: refreshed.role.roleId,
-          roleIndex: roleIndexFromServerId(refreshed.role.serverId),
-          lastRefreshed: Date.now(),
-        } as any);
-        refreshSuccess = true;
-      } else if (gameToken.importMethod === "wxForceLogout") {
-        wsLogger.error(`Token刷新失败: 未保存 combUser [${tokenId}]`);
       } else if (
         gameToken.importMethod === "bin" ||
         gameToken.importMethod === "wxQrcode" ||
-        gameToken.importMethod === "mobile"
+        gameToken.importMethod === "mobile" ||
+        gameToken.combUser ||
+        gameToken.importMethod === "wxForceLogout"
       ) {
-        // Bin形式token刷新
-        let userToken: ArrayBuffer | null = await getArrayBuffer(tokenId);
-        let usedOldKey = false;
-
-        if (!userToken) {
-          const tokenByName = await getArrayBuffer(gameToken.name);
-          if (tokenByName) {
-            userToken = tokenByName;
-            usedOldKey = true;
+        const canUseStoredBin =
+          gameToken.importMethod === "bin" ||
+          gameToken.importMethod === "wxQrcode" ||
+          gameToken.importMethod === "mobile";
+        if (canUseStoredBin) {
+          try {
+            let userToken: ArrayBuffer | null = await getArrayBuffer(tokenId);
+            let usedOldKey = false;
+            if (!userToken) {
+              const tokenByName = await getArrayBuffer(gameToken.name);
+              if (tokenByName) {
+                userToken = tokenByName;
+                usedOldKey = true;
+              }
+            }
+            if (userToken) {
+              const token = await transformToken(userToken);
+              updateToken(tokenId, { ...gameToken, token });
+              if (usedOldKey) {
+                const saved = await storeArrayBuffer(tokenId, userToken);
+                if (saved) await deleteArrayBuffer(gameToken.name);
+              }
+              refreshSuccess = true;
+            }
+          } catch (error) {
+            wsLogger.warn(`本地BIN刷新失败，改用登录凭据 [${tokenId}]`, error);
           }
         }
 
-        if (userToken) {
-          const token = await transformToken(userToken);
-          updateToken(tokenId, { ...gameToken, token });
-          if (usedOldKey) {
-            const saved = await storeArrayBuffer(tokenId, userToken);
-            if (saved) {
-              await deleteArrayBuffer(gameToken.name);
-            }
-          }
+        if (!refreshSuccess && gameToken.combUser) {
+          const refreshed = await refreshTokenFromCombUser(
+            gameToken.combUser as any,
+            {
+              serverId: gameToken.serverId,
+              roleIndex: gameToken.roleIndex,
+              roleId: gameToken.roleId,
+            },
+          );
+          updateToken(tokenId, {
+            ...gameToken,
+            token: refreshed.token,
+            serverId: refreshed.role.serverId,
+            roleId: refreshed.role.roleId,
+            roleIndex: roleIndexFromServerId(refreshed.role.serverId),
+            lastRefreshed: Date.now(),
+          } as any);
           refreshSuccess = true;
-        } else {
-          wsLogger.error(`Token刷新失败: 未找到BIN数据 [${tokenId}]`);
+        } else if (!refreshSuccess) {
+          wsLogger.error(
+            canUseStoredBin
+              ? `Token刷新失败: 未找到可用的本地BIN或登录凭据 [${tokenId}]`
+              : `Token刷新失败: 未保存 combUser [${tokenId}]`,
+          );
         }
       }
     } catch (error) {
