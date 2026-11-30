@@ -134,13 +134,19 @@ export function createTasksArena(deps) {
           });
         }
 
+        await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "arena_startarea",
+          {},
+        );
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} 已进入竞技场，开始连续战斗 ${fights} 次`,
+          type: "info",
+        });
+
         for (let i = 0; i < fights; i++) {
           if (shouldStop.value) break;
-          await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "arena_startarea",
-            {},
-          );
           let targets;
           try {
             targets = await tokenStore.sendMessageWithPromise(

@@ -404,6 +404,7 @@ export function registerDefaultCommands(reg) {
       isLocked: false,
     })
     .register("equipment_exchange", { heroId: 0, targetHeroId: 0 })
+    .register("equipment_changequench", { heroId: 0, part: 0 })
 
     // 咸王宝库
     .register("matchteam_getroleteaminfo")
@@ -1241,6 +1242,7 @@ export class XyzwWebSocketClient {
       evotower_claimtaskresp: "evotower_claimtask",
       item_openpackresp: "item_openpack",
       equipment_quenchresp: "equipment_quench",
+      equipment_changequenchresp: "equipment_changequench",
       rank_getserverrankresp: "rank_getserverrank",
       legion_claimpayloadtaskresp: "legion_claimpayloadtask",
       legion_claimpayloadtaskprogressresp: "legion_claimpayloadtaskprogress",
@@ -1339,6 +1341,7 @@ export class XyzwWebSocketClient {
         "hero_exchange",
         "hero_rebirth",
         "equipment_exchange",
+        "equipment_changequench",
         "hero_batchsetlevel",
       ],
     };

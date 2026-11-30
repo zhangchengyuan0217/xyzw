@@ -9,6 +9,7 @@ import {
   kitMatchesSaved,
   planFormationMoves,
   planHeroExchanges,
+  planQuenchFlips,
   quenchKey,
   quenchParts,
 } from "../src/utils/lineup/quenchSync.js";
@@ -57,7 +58,7 @@ test("quench that is already on the saved hero is left alone", () => {
   );
 });
 
-test("an older save uses the switched hero when red and orange totals match", () => {
+test("an older save does not swap when several heroes share the red and orange totals", () => {
   const saved = { heroId: 1, slot: 0, redQuench: 4, orangeQuench: 1 };
   const hero = (red, orange) => ({
     equipment: {
@@ -85,8 +86,32 @@ test("an older save uses the switched hero when red and orange totals match", ()
       { 1: { equipment: {} }, 2: hero(4, 1), 3: hero(4, 1) },
       2,
     ),
+    null,
+  );
+  assert.equal(
+    findQuenchDonor(saved, { 1: { equipment: {} }, 2: hero(4, 1) }, 1),
     2,
   );
+});
+
+test("quench stored on the hidden side is still found and can be flipped forward", () => {
+  const saved = {
+    heroId: 1,
+    redQuench: 1,
+    orangeQuench: 0,
+    quenches: quenchParts(holes(6, 11)),
+  };
+  const hidden = {
+    equipment: {
+      1: {
+        quenches: {},
+        quenches2: holes(6, 11).equipment[1].quenches,
+      },
+    },
+  };
+  assert.equal(findQuenchDonor(saved, { 1: { equipment: {} }, 2: hidden }, 1), 2);
+  assert.deepEqual(planQuenchFlips(saved.quenches, hidden), [1]);
+  assert.deepEqual(planQuenchFlips(saved.quenches, holes(6, 11)), []);
 });
 
 test("one-click hero swap is reversed once, not as two separate exchanges", () => {

@@ -9,7 +9,8 @@ import { liveDeployedHeroes, liveHeroRecord } from "./liveLineup.js";
 import {
   findQuenchDonor,
   planFormationMoves,
-  planHeroExchanges,
+  planQuenchFlips,
+  quenchKey,
 } from "./quenchSync.js";
 
 const COMMAND_DELAY = 500;
@@ -236,25 +237,6 @@ const syncFormation = async (tokenStore, tokenId, lineup, errors, progress) => {
     deployed = deployedHeroes(role);
   };
 
-  // 一键换将把等级、装备、鱼灵和站位一起对调。先整对换回，再按实时上阵补站位。
-  const swaps = planHeroExchanges(targetHeroes, deployed, role);
-  for (const swap of swaps) {
-    await progress.run("换回武将", () =>
-      sendCmd(
-        tokenStore,
-        tokenId,
-        "hero_exchange",
-        swap,
-        errors,
-        "换回武将",
-      ),
-    );
-  }
-  if (swaps.length) await refresh();
-
-  await syncQuench(tokenStore, tokenId, lineup, role, deployed, errors, progress);
-  await refresh();
-
   const failedSlots = new Set();
   for (let guard = 0; guard < 8; guard += 1) {
     const pending = planFormationMoves(deployed, targetHeroes).bench.filter(
@@ -291,35 +273,82 @@ const syncFormation = async (tokenStore, tokenId, lineup, errors, progress) => {
   }
 };
 
-const syncQuench = async (
-  tokenStore,
-  tokenId,
-  lineup,
-  role,
-  deployed,
-  errors,
-  progress,
-) => {
-  let heroes = role?.heroes || {};
+const heroById = (heroes, heroId) =>
+  heroes?.[String(heroId)] || heroes?.[heroId] || {};
+
+const holdsQuench = (hero, savedKey) => {
+  if (!savedKey) return true;
+  const front = quenchKey(
+    Object.fromEntries(
+      Object.entries(hero?.equipment || {}).map(([partId, part]) => [
+        partId,
+        part?.quenches || {},
+      ]),
+    ),
+  );
+  if (front === savedKey) return true;
+  const back = quenchKey(
+    Object.fromEntries(
+      Object.entries(hero?.equipment || {}).map(([partId, part]) => [
+        partId,
+        part?.quenches2 || {},
+      ]),
+    ),
+  );
+  return back === savedKey;
+};
+
+const exchangeQuench = (tokenStore, tokenId, donorId, targetHeroId, errors) =>
+  sendCmd(
+    tokenStore,
+    tokenId,
+    "equipment_exchange",
+    { heroId: donorId, targetHeroId },
+    errors,
+    "交换淬炼",
+  );
+
+const syncQuench = async (tokenStore, tokenId, lineup, errors, progress) => {
+  let role = await readRole(tokenStore, tokenId, errors);
+  let heroes = role.heroes || {};
   for (const target of lineup.heroes || []) {
-    const slotHeroId = deployed.find(
-      (hero) => hero.slot === Number(target.slot),
-    )?.heroId;
-    const donorId = findQuenchDonor(target, heroes, slotHeroId);
+    const savedKey = quenchKey(target.quenches || {});
+    const targetHeroId = Number(target.heroId);
+    if (!savedKey || !targetHeroId) continue;
+    const donorId = findQuenchDonor(target, heroes);
     if (!donorId) continue;
-    const result = await progress.run("交回洗练", () =>
-      sendCmd(
-        tokenStore,
-        tokenId,
-        "equipment_exchange",
-        { heroId: donorId, targetHeroId: Number(target.heroId) },
-        errors,
-        "交换洗练",
-      ),
+    const moved = await progress.run("交回淬炼", () =>
+      exchangeQuench(tokenStore, tokenId, donorId, targetHeroId, errors),
     );
-    if (!result) continue;
-    const latest = await readRole(tokenStore, tokenId, errors);
-    heroes = latest.heroes || {};
+    if (!moved) continue;
+    role = await readRole(tokenStore, tokenId, errors);
+    heroes = role.heroes || {};
+    if (holdsQuench(heroById(heroes, targetHeroId), savedKey)) continue;
+    await exchangeQuench(tokenStore, tokenId, donorId, targetHeroId, errors);
+    role = await readRole(tokenStore, tokenId, errors);
+    heroes = role.heroes || {};
+    errors.push(`武将${targetHeroId}的淬炼交换后对不上，已换回`);
+  }
+
+  role = await readRole(tokenStore, tokenId, errors);
+  heroes = role.heroes || {};
+  for (const target of lineup.heroes || []) {
+    const parts = planQuenchFlips(target.quenches, heroById(heroes, target.heroId));
+    for (const part of parts) {
+      const flipped = await progress.run(`翻回淬炼 ${part}`, () =>
+        sendCmd(
+          tokenStore,
+          tokenId,
+          "equipment_changequench",
+          { heroId: Number(target.heroId), part },
+          errors,
+          "翻回淬炼",
+        ),
+      );
+      if (!flipped) continue;
+      role = await readRole(tokenStore, tokenId, errors);
+      heroes = role.heroes || {};
+    }
   }
 };
 
@@ -605,12 +634,13 @@ export const applyCloudLineup = async (tokenStore, tokenId, lineup, onProgress) 
         );
       }
     });
+    await syncWeapon(tokenStore, tokenId, lineup, errors, progress);
+    await syncPet(tokenStore, tokenId, lineup, errors, progress);
+    await syncResearch(tokenStore, tokenId, lineup, errors, progress);
     await syncFormation(tokenStore, tokenId, lineup, errors, progress);
     await syncLevels(tokenStore, tokenId, lineup, errors, progress);
+    await syncQuench(tokenStore, tokenId, lineup, errors, progress);
     await syncFishAndPearls(tokenStore, tokenId, lineup, errors, progress);
-    await syncPet(tokenStore, tokenId, lineup, errors, progress);
-    await syncWeapon(tokenStore, tokenId, lineup, errors, progress);
-    await syncResearch(tokenStore, tokenId, lineup, errors, progress);
   } catch (error) {
     failure = error;
   } finally {

@@ -1,46 +1,106 @@
+const roundAttr = (value) => {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 0;
+  return Math.round(number * 1000) / 1000;
+};
+
+const holesOf = (quenches) => {
+  if (!quenches) return [];
+  const rows = Array.isArray(quenches)
+    ? quenches.map((item) => [item?.slot, item])
+    : Object.entries(quenches);
+  return rows
+    .map(([slot, item]) => ({
+      slot: Number(item?.slot ?? slot),
+      colorId: Number(item?.colorId || 0),
+      attrId: Number(item?.attrId || 0),
+      attrNum: roundAttr(item?.attrNum),
+    }))
+    .filter((item) => item.colorId > 0 && item.attrId > 0)
+    .sort((a, b) => a.slot - b.slot || a.attrId - b.attrId);
+};
+
 const countQuench = (hero) => {
   let red = 0;
   let orange = 0;
   for (const part of Object.values(hero?.equipment || {})) {
-    for (const item of Object.values(part?.quenches || {})) {
-      const colorId = Number(item?.colorId);
-      if (colorId === 6) red += 1;
-      else if (colorId === 5) orange += 1;
+    for (const item of holesOf(part?.quenches)) {
+      if (item.colorId === 6) red += 1;
+      else if (item.colorId === 5) orange += 1;
     }
   }
   return { red, orange };
 };
 
-// 孔位顺序固定，用来判断这套洗练现在在谁身上。重生换人后装备跟着人走，红橙数量会撞车。
+const partIdsOf = (parts) =>
+  Object.keys(parts || {})
+    .map((partId) => Number(partId))
+    .filter((partId) => partId >= 1 && partId <= 4)
+    .sort((a, b) => a - b);
+
+const holesKey = (holes) =>
+  holes
+    .map((item) => [item.slot, item.colorId, item.attrId, item.attrNum].join("."))
+    .join(",");
+
+// 孔位顺序固定，用来判断这套洗练现在在谁身上。只认四件装备的正面孔位。
 export const quenchParts = (hero) => {
   const parts = {};
-  for (const [partId, part] of Object.entries(hero?.equipment || {})) {
-    const slots = Object.entries(part?.quenches || {})
-      .map(([slot, item]) => ({
-        slot: Number(slot),
-        colorId: Number(item?.colorId || 0),
-        attrId: Number(item?.attrId || 0),
-        attrNum: Number(item?.attrNum || 0),
-      }))
-      .filter((item) => item.colorId > 0)
-      .sort((a, b) => a.slot - b.slot);
+  for (const partId of partIdsOf(hero?.equipment)) {
+    const slots = holesOf(hero.equipment[partId]?.quenches ?? hero.equipment[String(partId)]?.quenches);
     if (slots.length) parts[partId] = slots;
   }
   return parts;
 };
 
 export const quenchKey = (parts) =>
-  Object.keys(parts || {})
-    .sort((a, b) => Number(a) - Number(b))
+  partIdsOf(parts)
     .map((partId) => {
-      const holes = parts[partId]
-        .map((item) =>
-          [item.slot, item.colorId, item.attrId, item.attrNum].join("."),
-        )
-        .join(",");
-      return `${partId}:${holes}`;
+      const holes = holesOf(parts[partId] ?? parts[String(partId)]);
+      if (!holes.length) return "";
+      return `${partId}:${holesKey(holes)}`;
     })
+    .filter(Boolean)
     .join("|");
+
+const sideKey = (hero, field) => {
+  const equipment = {};
+  for (const partId of partIdsOf(hero?.equipment)) {
+    const part = hero.equipment[partId] ?? hero.equipment[String(partId)];
+    equipment[partId] = { quenches: part?.[field] || {} };
+  }
+  return quenchKey(quenchParts({ equipment }));
+};
+
+const heldKeys = (hero) => {
+  const keys = [];
+  const front = sideKey(hero, "quenches");
+  const back = sideKey(hero, "quenches2");
+  if (front) keys.push(front);
+  if (back && back !== front) keys.push(back);
+  return keys;
+};
+
+/**
+ * Parts whose saved holes are on the hidden side.
+ * The game shows quenches. quenches2 stays hidden until that part is flipped.
+ * @param {object} savedQuenches Saved quench parts.
+ * @param {object} hero Live hero.
+ * @returns {number[]} Part ids to flip.
+ */
+export const planQuenchFlips = (savedQuenches, hero) => {
+  const parts = [];
+  for (const partId of partIdsOf(savedQuenches)) {
+    const want = holesKey(holesOf(savedQuenches[partId] ?? savedQuenches[String(partId)]));
+    if (!want) continue;
+    const part = hero?.equipment?.[partId] ?? hero?.equipment?.[String(partId)];
+    const front = holesKey(holesOf(part?.quenches));
+    if (front === want) continue;
+    const back = holesKey(holesOf(part?.quenches2));
+    if (back === want) parts.push(partId);
+  }
+  return parts;
+};
 
 const countsMatch = (counts, target) =>
   counts.red === Number(target.redQuench || 0) &&
@@ -66,14 +126,14 @@ export const findQuenchDonor = (target, heroes, slotHeroId) => {
   if (!savedKey && savedCount === 0) return null;
   const owned = Object.entries(heroes || {}).map(([id, hero]) => ({
     heroId: Number(id),
-    key: quenchKey(quenchParts(hero)),
+    keys: heldKeys(hero),
     counts: countQuench(hero),
   }));
   const self = owned.find((hero) => hero.heroId === Number(target.heroId));
   const others = owned.filter((hero) => hero.heroId !== Number(target.heroId));
   if (savedKey) {
-    if (self?.key === savedKey) return null;
-    const matches = others.filter((hero) => hero.key === savedKey);
+    if (self?.keys.includes(savedKey)) return null;
+    const matches = others.filter((hero) => hero.keys.includes(savedKey));
     if (matches.length === 1) return matches[0].heroId;
     return (
       matches.find((hero) => hero.heroId === Number(slotHeroId))?.heroId ||
@@ -87,9 +147,7 @@ export const findQuenchDonor = (target, heroes, slotHeroId) => {
       hero.counts.red + hero.counts.orange > 0,
   );
   if (matches.length === 1) return matches[0].heroId;
-  return (
-    matches.find((hero) => hero.heroId === Number(slotHeroId))?.heroId || null
-  );
+  return null;
 };
 
 const liveKit = (hero, fishByArtifact) => {

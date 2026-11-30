@@ -364,7 +364,8 @@ window.parseRemoteBundleVers = function (settingsObj) {
 }
 
 window.loadRemoteBundleVers = async function () {
-  const manifestUrl = `https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.32.0-android`
+  const manifestVersion = window.MANIFEST_CLIENT_VERSION || '0.1.0-androidh5'
+  const manifestUrl = `https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=${encodeURIComponent(manifestVersion)}`
   console.log('[remoteAssets] POST manifest', manifestUrl)
 
   const settingsRes = await fetch(
@@ -394,7 +395,16 @@ window.loadRemoteBundleVers = async function () {
 
   const bundleVers = window.parseRemoteBundleVers(settingsObj)
   Object.assign(window._CCSettings.bundleVers, bundleVers)
+  const remoteBundles = window._CCSettings.remoteBundles || (window._CCSettings.remoteBundles = [])
+  Object.keys(bundleVers).forEach(function (bundleName) {
+    if (bundleName === 'COMMIT_ID' || bundleName === 'codeVersion') return
+    if (remoteBundles.indexOf(bundleName) === -1) remoteBundles.push(bundleName)
+  })
   console.log('[remoteAssets] 远程版本已拉取', {
+    manifestVersion,
+    isLast: settingsObj.body && settingsObj.body.isLast,
+    battleVersion: settingsObj.body && settingsObj.body.battleVersion,
+    codeVersion: bundleVers.codeVersion,
     launcher: bundleVers.launcher,
     game: bundleVers.game,
     COMMIT_ID: bundleVers.COMMIT_ID
