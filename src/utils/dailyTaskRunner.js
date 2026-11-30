@@ -402,35 +402,30 @@ export class DailyTaskRunner {
       }
     }
 
-    if (!isTaskCompleted(5) && settings.claimHangUp) {
-      const remaining = this.getTaskState(5).remaining;
-      for (let i = 0; i < remaining; i++) {
-        taskList.push({
-          name: `领取挂机奖励 ${i + 1}/${remaining}`,
-          condition: 5,
-          execute: async () => {
-            const interval = this.taskConfig.hangUpClaimInterval;
-            if (interval) {
-              const serverTime =
-                this.tokenStore.wsConnections?.[tokenId]?.client?.serverTime;
-              const lastTime = roleData.hangUp?.lastTime;
-              const wait =
-                i === 0 &&
-                Number.isFinite(serverTime) &&
-                Number.isFinite(lastTime)
-                  ? Math.max(lastTime * 1000 + interval - serverTime, 0)
-                  : interval;
-              await this.sleep(wait);
-            }
-            return this.executeGameCommand(
-              tokenId,
-              "system_claimhangupreward",
-              {},
-              `领取挂机奖励 ${i + 1}/${remaining}`,
-            );
-          },
-        });
-      }
+    if (settings.claimHangUp && this.getTaskState(5).progress < 1) {
+      taskList.push({
+        name: "领取挂机奖励",
+        condition: 5,
+        execute: async () => {
+          const interval = this.taskConfig.hangUpClaimInterval;
+          if (interval) {
+            const serverTime =
+              this.tokenStore.wsConnections?.[tokenId]?.client?.serverTime;
+            const lastTime = roleData.hangUp?.lastTime;
+            const wait =
+              Number.isFinite(serverTime) && Number.isFinite(lastTime)
+                ? Math.max(lastTime * 1000 + interval - serverTime, 0)
+                : interval;
+            if (wait) await this.sleep(wait);
+          }
+          return this.executeGameCommand(
+            tokenId,
+            "system_claimhangupreward",
+            {},
+            "领取挂机奖励",
+          );
+        },
+      });
     }
 
     // Help slots can be empty even after the daily goal and its points were claimed.
@@ -880,6 +875,11 @@ export class DailyTaskRunner {
     });
 
     const summary = { completed: 0, skipped: 0, failed: 0, deferred: 0 };
+    // The daily quota is five claims. Batch runs only take one, so the leftover
+    // quota must not keep the account pending or get filled on the next run.
+    const cappedConditions = new Set(
+      settings.claimHangUp ? [5] : [],
+    );
     let supplementalIncomplete = 0;
     const attemptedConditions = new Set();
     const attemptedClaims = new Set();
@@ -975,13 +975,15 @@ export class DailyTaskRunner {
     for (const state of serverTasks) {
       if (
         (attemptedConditions.has(state.condition) &&
-          state.status === "pending") ||
+          state.status === "pending" &&
+          !cappedConditions.has(state.condition)) ||
         (attemptedClaims.has(state.condition) && state.status !== "claimed")
       )
         summary.deferred++;
     }
     summary.remainingTasks = serverTasks.filter(
-      (task) => task.status === "pending",
+      (task) =>
+        task.status === "pending" && !cappedConditions.has(task.condition),
     ).length;
     summary.unclaimedTasks = serverTasks.filter(
       (task) => task.status === "claimable",

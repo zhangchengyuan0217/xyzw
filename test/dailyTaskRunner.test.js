@@ -444,8 +444,8 @@ test("unchanged formations are not queried again just to restore them", async ()
   );
 });
 
-test("hang-up resumes from the server deficit and never substitutes share commands", async () => {
-  const f = fixture({ 5: 3 });
+test("hang-up claims once per run and does not fill the remaining daily quota", async () => {
+  const f = fixture({ 5: 0 });
   const send = f.store.sendMessageWithPromise;
   f.store.sendMessageWithPromise = async (...args) => {
     const result = await send(...args);
@@ -453,7 +453,7 @@ test("hang-up resumes from the server deficit and never substitutes share comman
     return result;
   };
   const progress = [];
-  await f
+  const result = await f
     .runner()
     .run(
       "account-a",
@@ -462,14 +462,15 @@ test("hang-up resumes from the server deficit and never substitutes share comman
     );
   assert.equal(
     f.calls.filter((c) => c.cmd === "system_claimhangupreward").length,
-    2,
+    1,
   );
   assert.equal(
     f.calls.filter((c) => c.cmd === "system_mysharecallback").length,
     0,
   );
-  assert.equal(f.role.dailyTask.complete[5], -1);
-  assert.deepEqual(progress, [90, 100]);
+  assert.equal(f.role.dailyTask.complete[5], 1);
+  assert.equal(result.remainingTasks, 0);
+  assert.deepEqual(progress, [90]);
   f.calls.length = 0;
   await f.runner().run("account-a", {}, { ...settings, claimHangUp: true });
   assert.equal(
