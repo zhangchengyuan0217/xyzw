@@ -14,7 +14,7 @@ export const gameFeatures = [
   {
     id: "activity",
     title: "活动",
-    description: "月度任务和闯关",
+    description: "月度任务和每周答题闯关",
     section: "activity",
   },
   {
