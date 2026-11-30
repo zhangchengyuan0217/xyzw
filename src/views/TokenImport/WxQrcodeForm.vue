@@ -10,7 +10,6 @@
             >的Token信息，并保存可用于刷新Token的登录凭据
           </li>
         </ol>
-        <NCheckbox v-model:checked="saveCombUser">记住登录，过期后自动重登</NCheckbox>
       </div>
 
       <div class="qrcode-container">
@@ -91,9 +90,8 @@
 
 <script lang="ts" setup>
 import { Refresh, Scan } from "@vicons/ionicons5";
-import { NButton, NCheckbox, NIcon, useMessage } from "naive-ui";
+import { NButton, NIcon, useMessage } from "naive-ui";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import useIndexedDB from "@/hooks/useIndexedDB";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   buildLoginBin,
@@ -106,7 +104,6 @@ import { getServerList, getTokenId, transformToken } from "@/utils/token";
 // 定义事件
 const emit = defineEmits(["cancel", "ok", "picking"]);
 const tokenStore = useTokenStore();
-const { storeArrayBuffer } = useIndexedDB();
 
 const message = useMessage();
 const isImporting = ref(false);
@@ -167,7 +164,6 @@ watch(showRoleImportPanel, (picking) => emit("picking", picking), {
   immediate: true,
 });
 const currentCombUser = ref<any>(null);
-const saveCombUser = ref(false);
 
 const handleDownload = (roleInfo: any) => {
   if (!originalBinData.value) {
@@ -196,11 +192,6 @@ const addSelectedRole = async (roleInfo: any, quiet = false) => {
     const tokenId = getTokenId(newBinBuffer);
     const roleToken = await transformToken(newBinBuffer);
     const roleName = roleInfo.name || `角色_${roleInfo.roleId}`;
-
-    // 刷新indexDB数据库token数据 (保存原始bin)
-    if (!saveCombUser.value) {
-      await storeArrayBuffer(tokenId, newBinBuffer);
-    }
 
     let sid = Number(roleInfo.serverId);
     let roleIndex = 0;
@@ -240,7 +231,7 @@ const addSelectedRole = async (roleInfo: any, quiet = false) => {
       wsUrl: importForm.wsUrl || "",
       importMethod: "wxQrcode",
       serverId: roleInfo.serverId,
-      ...(saveCombUser.value ? { combUser: currentCombUser.value } : {}),
+      ...(currentCombUser.value ? { combUser: currentCombUser.value } : {}),
     });
 
     if (!quiet) message.success(`已添加角色: ${finalName}`);

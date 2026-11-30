@@ -8,7 +8,6 @@
           <li>输入短信验证码后登录</li>
           <li>选择需要添加的游戏角色</li>
         </ol>
-        <NCheckbox v-model:checked="saveCombUser">记住登录，过期后自动重登</NCheckbox>
       </div>
 
       <NForm :model="mobileForm" label-placement="top" class="login-form">
@@ -102,7 +101,6 @@
 import { LogInOutline, SendOutline } from "@vicons/ionicons5";
 import {
   NButton,
-  NCheckbox,
   NForm,
   NFormItem,
   NIcon,
@@ -110,7 +108,6 @@ import {
   useMessage,
 } from "naive-ui";
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
-import useIndexedDB from "@/hooks/useIndexedDB";
 import { useTokenStore } from "@/stores/tokenStore";
 import {
   buildLoginBin,
@@ -125,7 +122,6 @@ import { getServerList, getTokenId, transformToken } from "@/utils/token";
 const emit = defineEmits(["cancel", "ok", "picking"]);
 const message = useMessage();
 const tokenStore = useTokenStore();
-const { storeArrayBuffer } = useIndexedDB();
 
 const HORTOR_PROXY_PREFIX = "/api/hortor";
 const HORTOR_UCENTER_PROXY_PREFIX = "/api/hortor-ucenter";
@@ -189,7 +185,6 @@ const backToLogin = () => {
 const activeLoginMatchId = ref("");
 const noGameRoles = ref(false);
 const currentCombUser = ref<Record<string, unknown> | null>(null);
-const saveCombUser = ref(false);
 let cooldownTimer: ReturnType<typeof setInterval> | null = null;
 
 const createRandomHex = (byteLength: number) => {
@@ -455,9 +450,6 @@ const addSelectedRole = async (roleInfo: any, quiet = false) => {
       if (!quiet) message.warning(`角色 ${name} 已在待添加列表中`);
       return;
     }
-    if (!saveCombUser.value) {
-      await storeArrayBuffer(tokenId, buffer);
-    }
     roleList.value.push({
       id: tokenId,
       roleId: roleInfo.roleId,
@@ -468,9 +460,7 @@ const addSelectedRole = async (roleInfo: any, quiet = false) => {
       wsUrl: importForm.wsUrl,
       importMethod: "mobile",
       serverId: roleInfo.serverId,
-      ...(saveCombUser.value && currentCombUser.value
-        ? { combUser: currentCombUser.value }
-        : {}),
+      ...(currentCombUser.value ? { combUser: currentCombUser.value } : {}),
     });
     if (!quiet) message.success(`已添加角色：${name}`);
   } catch (error: any) {
