@@ -86,6 +86,10 @@
 
 // 暗色主题
 [data-theme="dark"] {
+  --primary-color: #69b1ff;
+  --primary-color-hover: #4096ff;
+  --primary-color-light: rgba(105, 177, 255, 0.16);
+
   --text-primary: #ffffff;
   --text-secondary: #d1d5db;
   --text-tertiary: #9ca3af;

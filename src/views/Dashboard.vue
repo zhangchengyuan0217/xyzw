@@ -602,6 +602,7 @@ onMounted(async () => {
   :deep(svg) {
     width: 22px;
     height: 22px;
+    color: currentColor;
   }
 
   &.active {
@@ -693,6 +694,7 @@ onMounted(async () => {
   :deep(svg) {
     width: 22px;
     height: 22px;
+    color: var(--primary-color);
   }
 }
 

@@ -294,6 +294,10 @@ const handleUserAction = async (key) => {
     background: #d6e8ff;
   }
 
+  :global([data-theme="dark"]) &:hover {
+    background: rgba(105, 177, 255, 0.28);
+  }
+
   &:active {
     transform: scale(0.96);
   }
