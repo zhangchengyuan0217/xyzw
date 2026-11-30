@@ -92,6 +92,88 @@ export const findQuenchDonor = (target, heroes, slotHeroId) => {
   );
 };
 
+const liveKit = (hero, fishByArtifact) => {
+  const artifactId = Number(hero?.artifactId || 0);
+  return {
+    level: Number(hero?.level || 0),
+    quench: quenchKey(quenchParts(hero)),
+    attachmentUid: Number(hero?.attachmentUid || 0),
+    pearlId: Number(hero?.pearlId || 0),
+    fishId:
+      artifactId > 0 && artifactId !== -1
+        ? Number(fishByArtifact[artifactId] || 0)
+        : 0,
+  };
+};
+
+const fishByArtifactOf = (role) => {
+  const fishByArtifact = {};
+  for (const [fishId, book] of Object.entries(role?.artifactBooks || {})) {
+    if (book?.artifactId && book.artifactId !== -1) {
+      fishByArtifact[book.artifactId] = Number(fishId);
+    }
+  }
+  return fishByArtifact;
+};
+
+/**
+ * Whether this live hero still carries the kit saved on a lineup hero.
+ * Quench, toy, pearl and fish identify a one-click swap. Level is used only
+ * when none of those were saved.
+ * @param {object} saved Saved hero.
+ * @param {object} live Live kit from {@link liveKit}.
+ * @returns {boolean} True when the saved kit is on this hero.
+ */
+export const kitMatchesSaved = (saved, live) => {
+  const savedQuench = quenchKey(saved?.quenches || {});
+  const checks = [];
+  if (savedQuench) checks.push(savedQuench === live.quench);
+  if (Number(saved?.attachmentUid) > 0) {
+    checks.push(Number(saved.attachmentUid) === live.attachmentUid);
+  }
+  if (Number(saved?.pearlId) > 0) {
+    checks.push(Number(saved.pearlId) === live.pearlId);
+  }
+  if (Number(saved?.fishId) > 0) checks.push(Number(saved.fishId) === live.fishId);
+  if (!checks.length && Number(saved?.level) > 0) {
+    checks.push(Number(saved.level) === live.level);
+  }
+  return checks.length > 0 && checks.every(Boolean);
+};
+
+/**
+ * Pairs that should be reversed with one hero exchange.
+ * The game's one-click swap moves level, equipment, fish and the battle slot
+ * together. Calling it again puts that bundle back. A pair is emitted once.
+ * @param {Array<object>} saved Saved lineup heroes.
+ * @param {Array<object>} deployed Live slot and hero id pairs.
+ * @param {object} role Fresh role, including heroes and artifact books.
+ * @returns {Array<{heroId: number, targetHeroId: number}>} Exchange arguments.
+ */
+export const planHeroExchanges = (saved, deployed, role) => {
+  const fishByArtifact = fishByArtifactOf(role);
+  const heroes = role?.heroes || {};
+  const liveBySlot = new Map(
+    (deployed || []).map((hero) => [Number(hero.slot), Number(hero.heroId)]),
+  );
+  const signature = (heroId) =>
+    liveKit(heroes[String(heroId)] || heroes[heroId] || {}, fishByArtifact);
+  const used = new Set();
+  const pairs = [];
+  for (const savedHero of saved || []) {
+    const savedId = Number(savedHero.heroId);
+    const occupantId = liveBySlot.get(Number(savedHero.slot));
+    if (!savedId || !occupantId || occupantId === savedId) continue;
+    if (used.has(savedId) || used.has(occupantId)) continue;
+    if (!kitMatchesSaved(savedHero, signature(occupantId))) continue;
+    if (kitMatchesSaved(savedHero, signature(savedId))) continue;
+    used.add(savedId);
+    used.add(occupantId);
+    pairs.push({ heroId: occupantId, targetHeroId: savedId });
+  }
+  return pairs;
+};
+
 /**
  * Bench anyone who is not already on the saved slot, then deploy into empty slots.
  * @param {Array<object>} deployed Live team heroes.

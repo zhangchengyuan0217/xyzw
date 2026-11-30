@@ -9,6 +9,7 @@ import { liveDeployedHeroes, liveHeroRecord } from "./liveLineup.js";
 import {
   findQuenchDonor,
   planFormationMoves,
+  planHeroExchanges,
 } from "./quenchSync.js";
 
 const COMMAND_DELAY = 500;
@@ -194,7 +195,13 @@ const readRole = async (tokenStore, tokenId, errors) => {
     errors,
     "读取角色",
   );
-  return roleInfo?.role || roleInfo || {};
+  const role = roleInfo?.role || roleInfo || {};
+  return {
+    ...role,
+    battleTeam: role.battleTeam || roleInfo?.battleTeam || null,
+    artifactBooks: role.artifactBooks || roleInfo?.artifactBooks || {},
+    heroes: role.heroes || roleInfo?.heroes || {},
+  };
 };
 
 const readTeam = async (tokenStore, tokenId, errors, teamId) => {
@@ -213,52 +220,49 @@ const readTeam = async (tokenStore, tokenId, errors, teamId) => {
   return { useTeamId, teamInfo: team?.teamInfo || {}, weaponId: team?.weapon?.weaponId ?? null };
 };
 
-const teamHeroes = (teamInfo) =>
-  Object.entries(teamInfo || {})
-    .map(([key, hero]) => ({
-      slot: Number(hero?.battleTeamSlot ?? key),
-      heroId: Number(hero?.heroId || hero?.id || 0),
-    }))
-    .filter((hero) => hero.heroId);
+const deployedHeroes = (role) =>
+  liveDeployedHeroes(role).map((hero) => ({
+    slot: hero.slot,
+    heroId: hero.heroId,
+  }));
 
 const syncFormation = async (tokenStore, tokenId, lineup, errors, progress) => {
   const targetHeroes = [...(lineup.heroes || [])];
   let role = await readRole(tokenStore, tokenId, errors);
-  let current = await readTeam(tokenStore, tokenId, errors);
-  let deployed = teamHeroes(current.teamInfo);
+  let deployed = deployedHeroes(role);
 
   const refresh = async () => {
     role = await readRole(tokenStore, tokenId, errors);
-    current = await readTeam(tokenStore, tokenId, errors, current.useTeamId);
-    deployed = teamHeroes(current.teamInfo);
+    deployed = deployedHeroes(role);
   };
 
-  for (const target of targetHeroes) {
-    if (!target.attachmentUid || target.attachmentUid === -1) continue;
-    const holderId = Number(
-      Object.entries(role.heroes || {}).find(
-        ([, hero]) => hero?.attachmentUid === target.attachmentUid,
-      )?.[0] || 0,
-    );
-    if (!holderId || holderId === target.heroId) continue;
-    await progress.run(`交换玩具到目标武将`, () =>
+  // 一键换将把等级、装备、鱼灵和站位一起对调。先整对换回，再按实时上阵补站位。
+  const swaps = planHeroExchanges(targetHeroes, deployed, role);
+  for (const swap of swaps) {
+    await progress.run("换回武将", () =>
       sendCmd(
         tokenStore,
         tokenId,
         "hero_exchange",
-        { heroId: holderId, targetHeroId: target.heroId },
+        swap,
         errors,
-        "交换玩具",
+        "换回武将",
       ),
     );
   }
-  await refresh();
+  if (swaps.length) await refresh();
+
   await syncQuench(tokenStore, tokenId, lineup, role, deployed, errors, progress);
   await refresh();
 
-  const moves = planFormationMoves(deployed, targetHeroes);
-  for (const slot of moves.bench) {
-    await progress.run(`下阵站位 ${slot}`, () =>
+  const failedSlots = new Set();
+  for (let guard = 0; guard < 8; guard += 1) {
+    const pending = planFormationMoves(deployed, targetHeroes).bench.filter(
+      (slot) => !failedSlots.has(slot),
+    );
+    if (!pending.length) break;
+    const slot = Math.max(...pending);
+    const result = await progress.run(`下阵站位 ${slot}`, () =>
       sendCmd(
         tokenStore,
         tokenId,
@@ -268,10 +272,11 @@ const syncFormation = async (tokenStore, tokenId, lineup, errors, progress) => {
         "下阵",
       ),
     );
+    if (!result) failedSlots.add(slot);
+    await refresh();
   }
-  if (moves.bench.length) await refresh();
 
-  for (const target of moves.deploy) {
+  for (const target of planFormationMoves(deployed, targetHeroes).deploy) {
     await progress.run(`上阵到站位 ${target.slot}`, () =>
       sendCmd(
         tokenStore,
@@ -282,6 +287,7 @@ const syncFormation = async (tokenStore, tokenId, lineup, errors, progress) => {
         "上阵",
       ),
     );
+    await refresh();
   }
 };
 

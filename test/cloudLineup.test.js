@@ -6,7 +6,9 @@ import {
 } from "../src/utils/lineup/liveLineup.js";
 import {
   findQuenchDonor,
+  kitMatchesSaved,
   planFormationMoves,
+  planHeroExchanges,
   quenchKey,
   quenchParts,
 } from "../src/utils/lineup/quenchSync.js";
@@ -84,6 +86,91 @@ test("an older save uses the switched hero when red and orange totals match", ()
       2,
     ),
     2,
+  );
+});
+
+test("one-click hero swap is reversed once, not as two separate exchanges", () => {
+  const saved = [
+    {
+      heroId: 1,
+      slot: 0,
+      level: 6000,
+      quenches: quenchParts(holes(6, 11)),
+      attachmentUid: 4,
+      fishId: 12,
+      pearlId: 8,
+    },
+    {
+      heroId: 2,
+      slot: 1,
+      level: 1000,
+      quenches: quenchParts(holes(6, 22)),
+      attachmentUid: 5,
+      fishId: 13,
+      pearlId: 9,
+    },
+  ];
+  const role = {
+    artifactBooks: { 12: { artifactId: 3 }, 13: { artifactId: 4 } },
+    heroes: {
+      1: {
+        level: 1000,
+        attachmentUid: 5,
+        pearlId: 9,
+        artifactId: 4,
+        ...holes(6, 22),
+      },
+      2: {
+        level: 6000,
+        attachmentUid: 4,
+        pearlId: 8,
+        artifactId: 3,
+        ...holes(6, 11),
+      },
+    },
+  };
+  const pairs = planHeroExchanges(
+    saved,
+    [
+      { slot: 0, heroId: 2 },
+      { slot: 1, heroId: 1 },
+    ],
+    role,
+  );
+  assert.deepEqual(pairs, [{ heroId: 2, targetHeroId: 1 }]);
+  assert.equal(
+    kitMatchesSaved(saved[0], {
+      level: 6000,
+      quench: quenchKey(quenchParts(holes(6, 11))),
+      attachmentUid: 4,
+      pearlId: 8,
+      fishId: 12,
+    }),
+    true,
+  );
+});
+
+test("heroes who only changed slots keep their own kits and are not exchanged", () => {
+  const saved = [
+    { heroId: 1, slot: 0, level: 6000, quenches: quenchParts(holes(6, 11)) },
+    { heroId: 2, slot: 1, level: 1000, quenches: quenchParts(holes(6, 22)) },
+  ];
+  const role = {
+    heroes: {
+      1: { level: 6000, ...holes(6, 11) },
+      2: { level: 1000, ...holes(6, 22) },
+    },
+  };
+  assert.deepEqual(
+    planHeroExchanges(
+      saved,
+      [
+        { slot: 0, heroId: 2 },
+        { slot: 1, heroId: 1 },
+      ],
+      role,
+    ),
+    [],
   );
 });
 
