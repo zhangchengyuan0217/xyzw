@@ -22,4 +22,3 @@ export { createTasksItem } from "./tasksItem.js";
 export { createTasksLegacy } from "./tasksLegacy.js";
 export { createTasksStore } from "./tasksStore.js";
 export { createTasksTower } from "./tasksTower.js";
-export { createTasksXuanwuBlessing } from "./tasksXuanwuBlessing.js";
