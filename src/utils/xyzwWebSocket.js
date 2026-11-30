@@ -169,6 +169,7 @@ export function registerDefaultCommands(reg) {
     .register("task_claimweekreward", { rewardId: 0 })
 
     // 好友/招募
+    .register("friend_list")
     .register("friend_batch", { friendId: 0 })
     .register("hero_recruit", {
       byClub: false,
@@ -1201,6 +1202,7 @@ export class XyzwWebSocketClient {
       apex_getvotelistresp: "apex_getvotelist",
       apex_voteresp: "apex_vote",
       hero_recruitresp: "hero_recruit",
+      friend_listresp: "friend_list",
       friend_batchresp: "friend_batch",
       system_claimhanguprewardresp: "system_claimhangupreward",
       system_hangupupgraderesp: "system_hangupupgrade",

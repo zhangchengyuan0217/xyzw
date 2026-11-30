@@ -2,6 +2,24 @@
   <div class="fight-pvp-container">
     <div class="status-card main-card">
       <div class="action-section">
+        <div class="source-row">
+          <button
+            type="button"
+            class="source-btn"
+            :disabled="fighting || pickerLoading"
+            @click="openSourcePicker('friend')"
+          >
+            好友列表
+          </button>
+          <button
+            type="button"
+            class="source-btn"
+            :disabled="fighting || pickerLoading"
+            @click="openSourcePicker('arena')"
+          >
+            竞技场
+          </button>
+        </div>
         <div class="count-row">
           <button
             v-for="count in fightCounts"
@@ -51,13 +69,24 @@
         </div>
       </div>
 
-      <div v-if="fightResult && resultStats" ref="exportDom" class="info-card result-card">
+      <div
+        v-if="fightResult && resultStats"
+        ref="exportDom"
+        class="info-card result-card"
+      >
         <div class="card-title">
           <h4>
             切磋结果
-            <span v-if="fighting">{{ resultStats.finished }}/{{ resultStats.total }}</span>
+            <span v-if="fighting"
+              >{{ resultStats.finished }}/{{ resultStats.total }}</span
+            >
           </h4>
-          <n-button size="tiny" quaternary :disabled="fighting" @click="handleExport1">
+          <n-button
+            size="tiny"
+            quaternary
+            :disabled="fighting"
+            @click="handleExport1"
+          >
             导出
           </n-button>
         </div>
@@ -68,7 +97,9 @@
           </div>
           <div class="summary-item">
             <span class="summary-label">负</span>
-            <span class="summary-value loss-count">{{ resultStats.losses }}</span>
+            <span class="summary-value loss-count">{{
+              resultStats.losses
+            }}</span>
           </div>
           <div class="summary-item">
             <span class="summary-label">胜率</span>
@@ -82,6 +113,7 @@
         <ul>
           <li>最多可收藏 100 个用户（当前：{{ favorites.length }}/100）</li>
           <li>查出对手后，点左侧星标即可收藏</li>
+          <li>也可以从好友列表或竞技场名单里直接收藏</li>
           <li>点卡片上的 PK 直接开打，点删除即可移除</li>
         </ul>
       </div>
@@ -92,7 +124,9 @@
           <div class="fav-meta">
             <strong>{{ item.name || item.id }}</strong>
             <span>ID: {{ item.id }}</span>
-            <span v-if="item.savedAt">收藏时间: {{ formatSavedAt(item.savedAt) }}</span>
+            <span v-if="item.savedAt"
+              >收藏时间: {{ formatSavedAt(item.savedAt) }}</span
+            >
           </div>
           <button
             type="button"
@@ -102,12 +136,76 @@
           >
             PK
           </button>
-          <button type="button" class="fav-del" @click="removeFavorite(item.id)">
+          <button
+            type="button"
+            class="fav-del"
+            @click="removeFavorite(item.id)"
+          >
             删除
           </button>
         </div>
       </div>
     </div>
+
+    <n-modal
+      v-model:show="pickerVisible"
+      preset="card"
+      :title="pickerSource === 'friend' ? '从好友列表收藏' : '从竞技场收藏'"
+      :style="{ width: 'min(520px, calc(100vw - 24px))' }"
+      :bordered="false"
+    >
+      <div class="picker-toolbar">
+        <n-input
+          v-model:value="pickerKeyword"
+          placeholder="搜索名字或角色ID"
+          clearable
+        />
+        <button
+          type="button"
+          class="source-btn picker-all"
+          :disabled="pickerLoading || !filteredPicker.length"
+          @click="favoriteVisiblePlayers"
+        >
+          全部收藏
+        </button>
+      </div>
+      <div v-if="pickerLoading" class="picker-empty">正在获取名单...</div>
+      <div v-else-if="!filteredPicker.length" class="picker-empty">
+        没有可收藏的玩家
+      </div>
+      <div v-else class="picker-list">
+        <div
+          v-for="player in filteredPicker"
+          :key="player.id"
+          class="picker-row"
+        >
+          <button
+            type="button"
+            class="star-btn"
+            :class="{ on: isFavoriteId(player.id) }"
+            @click="toggleFavoriteEntry(player)"
+          >
+            {{ isFavoriteId(player.id) ? "★" : "☆" }}
+          </button>
+          <n-avatar round :size="36" :src="player.headImg || ''" />
+          <div class="picker-meta">
+            <strong>{{ player.name }}</strong>
+            <span>
+              ID: {{ player.id }}
+              <template v-if="player.power"> · {{ player.power }}</template>
+            </span>
+          </div>
+          <button
+            type="button"
+            class="fav-pk"
+            :disabled="fighting"
+            @click="pickAndFight(player.id)"
+          >
+            PK
+          </button>
+        </div>
+      </div>
+    </n-modal>
 
     <!-- 武将详情模态框 -->
     <n-modal
@@ -277,7 +375,6 @@
 </template>
 
 <script setup>
-
 import { useMessage } from "naive-ui";
 import { computed, onMounted, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
@@ -316,9 +413,21 @@ const querying = ref(false);
 const fighting = ref(false);
 const FAVORITE_KEY = "pvpFavoriteTargets";
 const favorites = ref([]);
-const isCurrentFavorite = computed(() =>
-  favorites.value.some((item) => item.id === String(targetId.value || "").trim()),
-);
+const pickerVisible = ref(false);
+const pickerSource = ref("friend");
+const pickerLoading = ref(false);
+const pickerKeyword = ref("");
+const pickerList = ref([]);
+const isFavoriteId = (id) =>
+  favorites.value.some((item) => item.id === String(id || "").trim());
+const isCurrentFavorite = computed(() => isFavoriteId(targetId.value));
+const filteredPicker = computed(() => {
+  const keyword = pickerKeyword.value.trim().toLowerCase();
+  if (!keyword) return pickerList.value;
+  return pickerList.value.filter((player) =>
+    `${player.name} ${player.id}`.toLowerCase().includes(keyword),
+  );
+});
 const resultStats = computed(() => {
   const result = fightResult.value;
   if (!result) return null;
@@ -596,26 +705,203 @@ const saveFavorites = () => {
   localStorage.setItem(FAVORITE_KEY, JSON.stringify(favorites.value));
 };
 
-const toggleFavorite = () => {
-  const id = String(targetId.value || "").trim();
+const toggleFavoriteEntry = (entry) => {
+  const id = String(entry?.id || "").trim();
   if (!id) return;
   const index = favorites.value.findIndex((item) => item.id === id);
   if (index >= 0) {
     favorites.value.splice(index, 1);
-  } else {
-    if (favorites.value.length >= 100) {
-      message.warning("最多收藏 100 个");
-      return;
-    }
-    favorites.value.unshift({
-      id,
-      name: memberData.value?.name || id,
-      headImg: memberData.value?.headImg || "",
-      power: memberData.value?.power || "",
-      savedAt: Date.now(),
-    });
+    saveFavorites();
+    return;
   }
+  if (favorites.value.length >= 100) {
+    message.warning("最多收藏 100 个");
+    return false;
+  }
+  favorites.value.unshift({
+    id,
+    name: entry.name || id,
+    headImg: entry.headImg || "",
+    power: entry.power || "",
+    savedAt: Date.now(),
+  });
   saveFavorites();
+  return true;
+};
+
+const toggleFavorite = () => {
+  toggleFavoriteEntry({
+    id: targetId.value,
+    name: memberData.value?.name,
+    headImg: memberData.value?.headImg,
+    power: memberData.value?.power,
+  });
+};
+
+const favoriteVisiblePlayers = () => {
+  const pending = filteredPicker.value.filter(
+    (player) => !isFavoriteId(player.id),
+  );
+  if (!pending.length) {
+    message.info("这些玩家都已收藏");
+    return;
+  }
+  const room = 100 - favorites.value.length;
+  if (room <= 0) {
+    message.warning("最多收藏 100 个");
+    return;
+  }
+  const accepted = pending.slice(0, room);
+  favorites.value = [
+    ...accepted.map((player) => ({
+      id: player.id,
+      name: player.name || player.id,
+      headImg: player.headImg || "",
+      power: player.power || "",
+      savedAt: Date.now(),
+    })),
+    ...favorites.value,
+  ];
+  saveFavorites();
+  message.success(`已收藏 ${accepted.length} 人`);
+  if (accepted.length < pending.length) {
+    message.warning("最多收藏 100 个");
+  }
+};
+
+const collectPlayers = (payload) => {
+  if (!payload) return [];
+  if (Array.isArray(payload)) return payload;
+  if (typeof payload !== "object") return [];
+  const keys = [
+    "friendList",
+    "friends",
+    "friendMap",
+    "roleList",
+    "rankList",
+    "list",
+    "targets",
+    "targetList",
+  ];
+  for (const key of keys) {
+    if (payload[key] == null) continue;
+    const value = payload[key];
+    if (Array.isArray(value)) return value;
+    if (typeof value === "object") return Object.values(value);
+  }
+  return Object.values(payload).filter(
+    (item) => item && typeof item === "object" && (item.roleId || item.id),
+  );
+};
+
+const normalizePlayers = (payload) => {
+  const seen = new Set();
+  const players = [];
+  collectPlayers(payload).forEach((raw) => {
+    if (!raw || typeof raw !== "object") return;
+    const profile = raw.roleInfo || raw.role || raw.info || raw;
+    const id = String(
+      profile.roleId ?? raw.roleId ?? profile.id ?? raw.id ?? "",
+    ).trim();
+    if (!id || id === "0" || seen.has(id)) return;
+    seen.add(id);
+    const rawPower = profile.power ?? raw.power;
+    players.push({
+      id,
+      name: profile.name || raw.name || id,
+      headImg: profile.headImg || raw.headImg || "",
+      power:
+        typeof rawPower === "number" ? formatPower(rawPower) : rawPower || "",
+    });
+  });
+  return players;
+};
+
+const requireToken = async () => {
+  if (!tokenStore.selectedToken) {
+    message.warning("请先选择游戏角色");
+    return null;
+  }
+  const tokenId = tokenStore.selectedToken.id;
+  if (!(await tokenStore.ensureSocket(tokenId))) {
+    message.warning("账号还在连接，稍后再查");
+    return null;
+  }
+  return tokenId;
+};
+
+const fetchFriendPlayers = async (tokenId) => {
+  const result = await tokenStore.sendMessageWithPromise(
+    tokenId,
+    "friend_list",
+    {},
+    8000,
+  );
+  return normalizePlayers(result);
+};
+
+const fetchArenaPlayers = async (tokenId) => {
+  const players = [];
+  let targetError = null;
+  try {
+    await tokenStore.sendMessageWithPromise(
+      tokenId,
+      "arena_startarea",
+      {},
+      8000,
+    );
+    const targets = await tokenStore.sendMessageWithPromise(
+      tokenId,
+      "arena_getareatarget",
+      { refresh: false },
+      8000,
+    );
+    players.push(...normalizePlayers(targets));
+  } catch (error) {
+    targetError = error;
+  }
+  try {
+    const rank = await tokenStore.sendMessageWithPromise(
+      tokenId,
+      "arena_getarearank",
+      { rankType: 1 },
+      8000,
+    );
+    players.push(...normalizePlayers(rank));
+  } catch (error) {
+    if (!players.length) throw targetError || error;
+  }
+  return normalizePlayers(players);
+};
+
+const openSourcePicker = async (source) => {
+  const tokenId = await requireToken();
+  if (!tokenId) return;
+  pickerSource.value = source;
+  pickerKeyword.value = "";
+  pickerList.value = [];
+  pickerVisible.value = true;
+  pickerLoading.value = true;
+  try {
+    pickerList.value =
+      source === "friend"
+        ? await fetchFriendPlayers(tokenId)
+        : await fetchArenaPlayers(tokenId);
+    if (!pickerList.value.length) {
+      message.warning(
+        source === "friend" ? "好友列表是空的" : "没有可收藏的竞技场玩家",
+      );
+    }
+  } catch (error) {
+    message.error(`获取失败: ${error.message}`);
+  } finally {
+    pickerLoading.value = false;
+  }
+};
+
+const pickAndFight = (id) => {
+  pickerVisible.value = false;
+  startPk(id);
 };
 
 const removeFavorite = (id) => {
@@ -1577,6 +1863,9 @@ onMounted(() => {
 }
 
 .action-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   margin-bottom: 12px;
 }
 
@@ -1594,11 +1883,98 @@ onMounted(() => {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
-  margin-bottom: 12px;
 }
 
 .start-pk {
-  margin-top: 12px;
+  margin-top: 0;
+}
+
+.source-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.picker-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.picker-toolbar :deep(.n-input) {
+  flex: 1;
+  min-width: 0;
+}
+
+.source-btn {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border-light);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--primary-color);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.picker-all {
+  flex: none;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+.source-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 420px;
+  overflow: auto;
+}
+
+.picker-row {
+  display: grid;
+  grid-template-columns: 32px 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+}
+
+.picker-meta {
+  min-width: 0;
+
+  strong,
+  span {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  strong {
+    color: var(--text-primary);
+    font-size: 14px;
+  }
+
+  span {
+    margin-top: 2px;
+    color: var(--text-tertiary);
+    font-size: 12px;
+  }
+}
+
+.picker-empty {
+  padding: 28px 0;
+  color: var(--text-tertiary);
+  text-align: center;
 }
 
 .fav-help {
