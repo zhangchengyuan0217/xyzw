@@ -8,6 +8,10 @@ import {
 import { liveDeployedHeroes, liveHeroRecord } from "./liveLineup.js";
 import {
   findQuenchDonor,
+  nextOrderLevel,
+  nextUpgradeNum,
+  orderForLevel,
+  planCrystalExchanges,
   planFormationMoves,
   planQuenchFlips,
   quenchKey,
@@ -352,28 +356,165 @@ const syncQuench = async (tokenStore, tokenId, lineup, errors, progress) => {
   }
 };
 
+const freeSlot = (deployed, saved) => {
+  const known = [
+    ...(deployed || []).map((hero) => Number(hero.slot)),
+    ...(saved || []).map((hero) => Number(hero.slot)),
+  ];
+  const zeroBased = known.length === 0 || known.some((slot) => slot === 0);
+  const pool = zeroBased ? [0, 1, 2, 3, 4] : [1, 2, 3, 4, 5];
+  const used = new Set((deployed || []).map((hero) => Number(hero.slot)));
+  return pool.find((slot) => !used.has(slot)) ?? null;
+};
+
+const syncCrystals = async (tokenStore, tokenId, lineup, errors, progress) => {
+  let role = await readRole(tokenStore, tokenId, errors);
+  let deployed = deployedHeroes(role);
+  const refresh = async () => {
+    role = await readRole(tokenStore, tokenId, errors);
+    deployed = deployedHeroes(role);
+  };
+  const onTeam = (heroId) => deployed.some((hero) => hero.heroId === heroId);
+
+  for (const swap of planCrystalExchanges(lineup.heroes, role.heroes)) {
+    if (!onTeam(swap.heroId) && !onTeam(swap.targetHeroId)) {
+      const holderSlot = freeSlot(deployed, lineup.heroes);
+      if (holderSlot == null) {
+        errors.push(`水晶持有者${swap.heroId}不在阵上，且没有空位`);
+        continue;
+      }
+      await progress.run("上阵水晶持有者", () =>
+        sendCmd(
+          tokenStore,
+          tokenId,
+          "hero_gointobattle",
+          { heroId: swap.heroId, slot: holderSlot },
+          errors,
+          "上阵水晶持有者",
+        ),
+      );
+      await refresh();
+      const targetSlot = freeSlot(deployed, lineup.heroes);
+      if (targetSlot != null) {
+        await sendCmd(
+          tokenStore,
+          tokenId,
+          "hero_gointobattle",
+          { heroId: swap.targetHeroId, slot: targetSlot },
+          errors,
+          "上阵水晶目标",
+        );
+        await refresh();
+      }
+    }
+    await progress.run("交回水晶", () =>
+      sendCmd(
+        tokenStore,
+        tokenId,
+        "hero_exchange",
+        swap,
+        errors,
+        "交换水晶",
+      ),
+    );
+    await refresh();
+  }
+};
+
 const syncLevels = async (tokenStore, tokenId, lineup, errors, progress) => {
-  const role = await readRole(tokenStore, tokenId, errors);
-  const heroes = role.heroes || {};
-  const levelMap = new Map();
+  let role = await readRole(tokenStore, tokenId, errors);
+  let deployed = deployedHeroes(role);
+
   for (const target of lineup.heroes || []) {
     const targetLevel = Number(target.level || 0);
-    if (targetLevel <= 0) continue;
-    const owned = heroes[String(target.heroId)] || {};
-    if (Number(owned.level || 0) === targetLevel) continue;
-    levelMap.set(Number(target.heroId), targetLevel);
+    const heroId = Number(target.heroId);
+    if (!heroId || targetLevel <= 0) continue;
+    let owned = heroById(role.heroes, heroId);
+    let level = Number(owned.level || 1);
+    let order = Number(owned.order || 0);
+    if (level === targetLevel && order >= orderForLevel(level)) continue;
+
+    await progress.run(`调整武将${heroId}等级`, async () => {
+      if (level > targetLevel) {
+        const slot = deployed.find((hero) => hero.heroId === heroId)?.slot;
+        if (slot !== undefined) {
+          await sendCmd(
+            tokenStore,
+            tokenId,
+            "hero_gobackbattle",
+            { slot },
+            errors,
+            "下阵后重生",
+          );
+        }
+        const reborn = await sendCmd(
+          tokenStore,
+          tokenId,
+          "hero_rebirth",
+          { heroId },
+          errors,
+          "重生武将",
+        );
+        const rebornHero = heroById(reborn?.role?.heroes, heroId);
+        level = Number(rebornHero.level ?? 1);
+        order = Number(rebornHero.order ?? 0);
+        if (slot !== undefined) {
+          await sendCmd(
+            tokenStore,
+            tokenId,
+            "hero_gointobattle",
+            { heroId, slot },
+            errors,
+            "重生后上阵",
+          );
+        }
+      }
+
+      const expectedOrder = orderForLevel(level);
+      if (order < expectedOrder) {
+        const raised = await sendCmd(
+          tokenStore,
+          tokenId,
+          "hero_heroupgradeorder",
+          { heroId },
+          errors,
+          "武将进阶",
+        );
+        order = Number(heroById(raised?.role?.heroes, heroId).order ?? expectedOrder);
+      }
+
+      while (level < targetLevel) {
+        const upgradeNum = nextUpgradeNum(level, targetLevel);
+        if (!upgradeNum) break;
+        const raised = await sendCmd(
+          tokenStore,
+          tokenId,
+          "hero_heroupgradelevel",
+          { heroId, upgradeNum },
+          errors,
+          "升级武将",
+        );
+        if (!raised) break;
+        level += upgradeNum;
+        const boundary = nextOrderLevel(level - upgradeNum);
+        if (boundary && level >= boundary) {
+          const ordered = await sendCmd(
+            tokenStore,
+            tokenId,
+            "hero_heroupgradeorder",
+            { heroId },
+            errors,
+            "武将进阶",
+          );
+          if (!ordered) break;
+          order += 1;
+        }
+      }
+    });
+
+    role = await readRole(tokenStore, tokenId, errors);
+    deployed = deployedHeroes(role);
   }
-  if (levelMap.size === 0) return;
-  await progress.run(`调整 ${levelMap.size} 名武将等级`, () =>
-    sendCmd(
-      tokenStore,
-      tokenId,
-      "hero_batchsetlevel",
-      { levelMap },
-      errors,
-      "调整武将等级",
-    ),
-  );
 };
 
 const syncFishAndPearls = async (tokenStore, tokenId, lineup, errors, progress) => {
@@ -531,12 +672,11 @@ const syncWeapon = async (tokenStore, tokenId, lineup, errors, progress) => {
   );
 };
 
-const resetTypeForTech = (techId) => {
-  for (const [type, ids] of Object.entries(LEGION_TECH_RESET_TYPE_MAP)) {
-    if (ids.includes(Number(techId))) return Number(type);
-  }
-  return null;
-};
+const researchDiffers = (ids, currentResearch, targetResearch) =>
+  ids.some(
+    (techId) =>
+      Number(currentResearch[techId] || 0) !== Number(targetResearch[techId] || 0),
+  );
 
 const syncResearch = async (tokenStore, tokenId, lineup, errors, progress) => {
   const targetResearch = lineup.legionResearch || {};
@@ -544,16 +684,15 @@ const syncResearch = async (tokenStore, tokenId, lineup, errors, progress) => {
   const role = await readRole(tokenStore, tokenId, errors);
   const currentResearch = { ...(role.legionResearch || {}) };
   const resetTypes = new Set();
+  const researchTypes = new Set();
 
-  for (const ids of Object.values(LEGION_TECH_RESET_TYPE_MAP)) {
-    const overTarget = ids.some((techId) => {
-      const currentLevel = Number(currentResearch[techId] || 0);
-      const targetLevel = Number(targetResearch[techId] || 0);
-      return currentLevel > targetLevel;
-    });
-    if (!overTarget) continue;
-    const resetType = resetTypeForTech(ids[0]);
-    if (resetType) resetTypes.add(resetType);
+  for (const type of [1, 2, 3, 4, 5, 6]) {
+    if (researchDiffers(LEGION_TECH_RESET_TYPE_MAP[type] || [], currentResearch, targetResearch)) {
+      resetTypes.add(type);
+    }
+    if (researchDiffers(LEGION_TECH_TYPE_MAP[type] || [], currentResearch, targetResearch)) {
+      researchTypes.add(type);
+    }
   }
 
   for (const type of [...resetTypes].sort((a, b) => a - b)) {
@@ -574,7 +713,7 @@ const syncResearch = async (tokenStore, tokenId, lineup, errors, progress) => {
     }
   }
 
-  for (const type of [1, 2, 3, 4, 5, 6]) {
+  for (const type of [...researchTypes].sort((a, b) => a - b)) {
     for (const techId of LEGION_TECH_TYPE_MAP[type] || []) {
       const targetLevel = Number(targetResearch[techId] || 0);
       const currentLevel = Number(currentResearch[techId] || 0);
@@ -637,6 +776,7 @@ export const applyCloudLineup = async (tokenStore, tokenId, lineup, onProgress) 
     await syncWeapon(tokenStore, tokenId, lineup, errors, progress);
     await syncPet(tokenStore, tokenId, lineup, errors, progress);
     await syncResearch(tokenStore, tokenId, lineup, errors, progress);
+    await syncCrystals(tokenStore, tokenId, lineup, errors, progress);
     await syncFormation(tokenStore, tokenId, lineup, errors, progress);
     await syncLevels(tokenStore, tokenId, lineup, errors, progress);
     await syncQuench(tokenStore, tokenId, lineup, errors, progress);

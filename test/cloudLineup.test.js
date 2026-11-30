@@ -7,6 +7,9 @@ import {
 import {
   findQuenchDonor,
   kitMatchesSaved,
+  nextUpgradeNum,
+  orderForLevel,
+  planCrystalExchanges,
   planFormationMoves,
   planHeroExchanges,
   planQuenchFlips,
@@ -248,4 +251,29 @@ test("saving uses the live battle team instead of the preset snapshot", () => {
   assert.equal(record.fishId, 12);
   assert.equal(record.attachmentUid, 4);
   assert.equal(record.redQuench, 1);
+});
+
+test("crystal exchange is done once when two heroes hold each other's crystal", () => {
+  assert.deepEqual(
+    planCrystalExchanges(
+      [
+        { heroId: 1, attachmentUid: 9 },
+        { heroId: 2, attachmentUid: 4 },
+      ],
+      {
+        1: { attachmentUid: 4 },
+        2: { attachmentUid: 9 },
+      },
+    ),
+    [{ heroId: 2, targetHeroId: 1 }],
+  );
+});
+
+test("level upgrades stop at the next order gate", () => {
+  assert.equal(nextUpgradeNum(1, 6000), 50);
+  assert.equal(nextUpgradeNum(90, 6000), 10);
+  assert.equal(nextUpgradeNum(96, 100), 1);
+  assert.equal(nextUpgradeNum(100, 100), 0);
+  assert.equal(orderForLevel(100), 1);
+  assert.equal(orderForLevel(99), 0);
 });

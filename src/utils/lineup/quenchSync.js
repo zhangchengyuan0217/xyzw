@@ -260,4 +260,84 @@ export const planFormationMoves = (deployed, targets) => {
   return { bench, deploy };
 };
 
-export { countQuench };
+const LEVEL_ORDER_THRESHOLDS = [
+  { level: 100, order: 1 },
+  { level: 200, order: 2 },
+  { level: 300, order: 3 },
+  { level: 500, order: 4 },
+  { level: 700, order: 5 },
+  { level: 900, order: 6 },
+  { level: 1100, order: 7 },
+  { level: 1300, order: 8 },
+  { level: 1500, order: 9 },
+  { level: 1800, order: 10 },
+  { level: 2100, order: 11 },
+  { level: 2400, order: 12 },
+  { level: 2800, order: 13 },
+  { level: 3200, order: 14 },
+  { level: 3600, order: 15 },
+  { level: 4000, order: 16 },
+  { level: 4500, order: 17 },
+  { level: 5000, order: 18 },
+  { level: 5500, order: 19 },
+];
+
+const UPGRADE_OPTIONS = [50, 10, 5, 1];
+
+const nextOrderLevel = (currentLevel) => {
+  for (const threshold of LEVEL_ORDER_THRESHOLDS) {
+    if (currentLevel < threshold.level) return threshold.level;
+  }
+  return null;
+};
+
+export const orderForLevel = (level) => {
+  let order = 0;
+  for (const threshold of LEVEL_ORDER_THRESHOLDS) {
+    if (level >= threshold.level) order = threshold.order;
+    else break;
+  }
+  return order;
+};
+
+export const nextUpgradeNum = (currentLevel, targetLevel) => {
+  if (currentLevel >= targetLevel) return 0;
+  const orderLevel = nextOrderLevel(currentLevel);
+  const untilOrder = orderLevel
+    ? orderLevel - currentLevel
+    : targetLevel - currentLevel;
+  const stepLimit = Math.min(untilOrder, targetLevel - currentLevel);
+  return UPGRADE_OPTIONS.find((num) => num <= stepLimit) || 0;
+};
+
+const crystalUid = (hero) => {
+  const uid = Number(hero?.attachmentUid);
+  return Number.isFinite(uid) && uid > 0 ? uid : 0;
+};
+
+export const planCrystalExchanges = (saved, heroes) => {
+  const holder = new Map();
+  for (const [id, hero] of Object.entries(heroes || {})) {
+    const uid = crystalUid(hero);
+    if (uid) holder.set(uid, Number(id));
+  }
+  const pairs = [];
+  const used = new Set();
+  for (const target of saved || []) {
+    const uid = crystalUid(target);
+    const targetId = Number(target.heroId);
+    if (!uid || !targetId) continue;
+    const donor = holder.get(uid);
+    if (!donor || donor === targetId) continue;
+    if (used.has(donor) || used.has(targetId)) continue;
+    used.add(donor);
+    used.add(targetId);
+    pairs.push({ heroId: donor, targetHeroId: targetId });
+    const donorUid = [...holder.entries()].find(([, id]) => id === targetId)?.[0];
+    holder.set(uid, targetId);
+    if (donorUid) holder.set(donorUid, donor);
+  }
+  return pairs;
+};
+
+export { countQuench, nextOrderLevel };
