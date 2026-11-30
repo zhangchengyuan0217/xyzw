@@ -10,7 +10,7 @@
             >的Token信息，并保存可用于刷新Token的登录凭据
           </li>
         </ol>
-        <NCheckbox v-model:checked="saveCombUser">强制下线账号请勾选</NCheckbox>
+        <NCheckbox v-model:checked="saveCombUser">记住登录，过期后自动重登</NCheckbox>
       </div>
 
       <div class="qrcode-container">

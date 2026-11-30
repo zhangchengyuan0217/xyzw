@@ -8,7 +8,7 @@
           <li>输入短信验证码后登录</li>
           <li>选择需要添加的游戏角色</li>
         </ol>
-        <NCheckbox v-model:checked="saveCombUser">强制下线账号请勾选</NCheckbox>
+        <NCheckbox v-model:checked="saveCombUser">记住登录，过期后自动重登</NCheckbox>
       </div>
 
       <NForm :model="mobileForm" label-placement="top" class="login-form">
