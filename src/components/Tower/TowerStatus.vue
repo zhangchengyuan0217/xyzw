@@ -572,17 +572,17 @@ onMounted(() => {
   padding: var(--spacing-sm) var(--spacing-md);
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--error-color);
   border-radius: var(--border-radius-medium);
   cursor: pointer;
   transition: all var(--transition-fast);
-  background: #fff;
-  color: #e11d48;
+  background: var(--bg-primary);
+  color: var(--error-color);
 
   &:hover {
-    background: #e11d48;
-    color: white;
-    border-color: #e11d48;
+    background: var(--error-color);
+    color: #fff;
+    border-color: var(--error-color);
   }
 }
 

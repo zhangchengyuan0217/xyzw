@@ -1475,33 +1475,20 @@ watch(presetTeamRaw, syncTeams, { deep: true });
 .stop-button {
   width: 100%;
   margin-top: 10px;
-  border: 1px solid #fecdd3;
-  background: #fff;
-  color: #e11d48;
+  border: 1px solid var(--error-color);
+  background: var(--bg-primary);
+  color: var(--error-color);
+
+  &:hover {
+    background: var(--error-color);
+    color: #fff;
+    border-color: var(--error-color);
+  }
 }
 
 .stop-button.inline {
   width: auto;
   margin-top: 0;
-}
-
-.stop-button {
-  width: 100%;
-  padding: var(--spacing-sm) var(--spacing-md);
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
-  border: 1px solid #e5e7eb;
-  border-radius: var(--border-radius-medium);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  background: #fff;
-  color: #e11d48;
-
-  &:hover {
-    background: #e11d48;
-    color: white;
-    border-color: #e11d48;
-  }
 }
 
 // 使用GameStatus中的统一卡片样式
