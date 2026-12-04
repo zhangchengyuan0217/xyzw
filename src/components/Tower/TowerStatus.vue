@@ -139,7 +139,7 @@
         :disabled="!canClimb"
         @click="startTowerClimb"
       >
-        {{ isClimbing.value ? "爬塔中..." : "开始爬塔" }}
+        {{ isClimbing ? "爬塔中..." : "开始爬塔" }}
       </button>
 
       <!-- 停止批量爬塔按钮，仅批量时显示 -->
@@ -171,6 +171,28 @@ const stopClimbing = () => {
 
 const tokenStore = useTokenStore();
 const message = useMessage();
+
+/** 两次开战之间的间隔，避开服务器「操作太快」冷却 */
+const CLIMB_GAP_MS = 5000;
+/** 命中 200400 后的退避时间 */
+const RATE_LIMIT_WAIT_MS = 8000;
+/** 连续被限流多少次后停止，避免一直打被封的接口 */
+const MAX_RATE_LIMIT_STREAK = 3;
+/** 每打这么多次才向服务器核对一次体力，其余次数本地扣减 */
+const ENERGY_REFRESH_EVERY = 5;
+const MAX_CLIMB = 100;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 判断是否被服务器判定为操作过快。
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+const isRateLimited = (error) => {
+  const text = error?.message || String(error || "");
+  return text.includes("200400") || text.includes("操作太快");
+};
 
 // 响应式数据
 const isClimbing = ref(false);
@@ -320,35 +342,59 @@ const startTowerClimb = async () => {
   isClimbing.value = true;
   stopFlag = false;
   let climbCount = 0;
-  const maxClimb = 100; // 最多批量次数，防止死循环
-  // 设置超时保护，60秒后自动重置状态
-  climbTimeout.value = setTimeout(() => {
-    isClimbing.value = false;
-    climbTimeout.value = null;
-    stopFlag = true;
-    message.info("批量爬塔已超时自动停止");
-  }, 60000);
+  let rateLimitStreak = 0;
 
   try {
     const tokenId = tokenStore.selectedToken.id;
-    for (let i = 0; i < maxClimb; i++) {
+    let role = await tokenStore.sendGetRoleInfo(tokenId);
+    let energy = role?.role?.tower?.energy || 0;
+
+    while (!stopFlag && climbCount < MAX_CLIMB && energy > 0) {
+      try {
+        await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "fight_starttower",
+          {},
+          10000,
+        );
+        climbCount++;
+        rateLimitStreak = 0;
+        energy = Math.max(0, energy - 1);
+      } catch (error) {
+        if (stopFlag) break;
+        if (!isRateLimited(error)) throw error;
+        rateLimitStreak++;
+        if (rateLimitStreak >= MAX_RATE_LIMIT_STREAK) {
+          message.warning("操作过快，已暂停爬塔，请稍后再试");
+          break;
+        }
+        message.warning(
+          `操作过快，${RATE_LIMIT_WAIT_MS / 1000} 秒后再继续`,
+        );
+        await sleep(RATE_LIMIT_WAIT_MS);
+        continue;
+      }
+
+      if (stopFlag || energy <= 0) break;
+
+      // 开战之后先等冷却，再决定要不要核对体力
+      await sleep(CLIMB_GAP_MS);
       if (stopFlag) break;
-      await getTowerInfo();
-      // 体力判断必须每次都刷新
-      const tower = roleInfo.value?.role?.tower;
-      const energy = tower?.energy || 0;
-      if (energy <= 0) break;
-      await tokenStore.sendMessageWithPromise(
-        tokenId,
-        "fight_starttower",
-        {},
-        10000,
-      );
-      climbCount++;
-      // message.success(`第${climbCount}次爬塔命令已发送`);
-      await new Promise((res) => setTimeout(res, 2000)); // 每次间隔2秒
+
+      if (climbCount % ENERGY_REFRESH_EVERY === 0) {
+        role = await tokenStore.sendGetRoleInfo(tokenId);
+        const serverEnergy = role?.role?.tower?.energy;
+        if (typeof serverEnergy === "number") energy = serverEnergy;
+      }
     }
-    message.success(`已自动爬塔${climbCount}次，体力已耗尽或达到上限。`);
+
+    if (stopFlag) {
+      message.info(`已停止，本次爬塔 ${climbCount} 次`);
+    } else if (rateLimitStreak < MAX_RATE_LIMIT_STREAK) {
+      message.success(
+        `已自动爬塔 ${climbCount} 次，体力已耗尽或达到上限。`,
+      );
+    }
   } catch (error) {
     message.error(`批量爬塔失败: ${error.message || "未知错误"}`);
   }
@@ -441,16 +487,8 @@ watch(
         message.error("咸将塔挑战失败");
       }
 
-      // 重置爬塔状态（仅在未批量时重置）
-      if (!stopFlag) {
-        setTimeout(() => {
-          if (climbTimeout.value) {
-            clearTimeout(climbTimeout.value);
-            climbTimeout.value = null;
-          }
-          isClimbing.value = false;
-        }, 2000);
-      }
+      // 爬塔进行中由 startTowerClimb 自己维护按钮状态。
+      // 这里如果提前清掉 isClimbing，按钮会重新可点，再点一次就会叠出第二轮请求。
     }
   },
   { deep: true },
