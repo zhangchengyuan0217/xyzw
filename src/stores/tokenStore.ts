@@ -116,6 +116,8 @@ export const useTokenStore = defineStore("tokens", () => {
       status: "", // '', 'starting', 'answering', 'claiming_rewards', 'completed'
       timestamp: null,
     },
+    // 咸将塔手动爬塔期间为 true，事件层不再紧跟着补发领奖和查角色
+    towerSideEffectsPaused: false,
     lastUpdated: null as string | null,
   });
 

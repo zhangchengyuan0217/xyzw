@@ -155,34 +155,45 @@
 <script setup>
 import { useMessage } from "naive-ui";
 // 停止批量爬塔操作
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useTokenStore } from "@/stores/tokenStore";
 let stopFlag = false;
 
 const stopClimbing = () => {
+  if (!isClimbing.value) return;
   stopFlag = true;
   if (climbTimeout.value) {
     clearTimeout(climbTimeout.value);
     climbTimeout.value = null;
   }
-  isClimbing.value = false;
-  message.info("已手动停止批量爬塔");
+  message.info("当前这一层结束后停止爬塔");
 };
 
 const tokenStore = useTokenStore();
 const message = useMessage();
 
-/** 两次开战之间的间隔，避开服务器「操作太快」冷却 */
-const CLIMB_GAP_MS = 5000;
-/** 命中 200400 后的退避时间 */
-const RATE_LIMIT_WAIT_MS = 8000;
-/** 连续被限流多少次后停止，避免一直打被封的接口 */
-const MAX_RATE_LIMIT_STREAK = 3;
-/** 每打这么多次才向服务器核对一次体力，其余次数本地扣减 */
-const ENERGY_REFRESH_EVERY = 5;
-const MAX_CLIMB = 100;
+/** 任意两条咸将塔指令之间的间隔 */
+const CLIMB_GAP_MS = 12000;
+/** 一次点击最多打多少层，打完需要再点一次 */
+const MAX_CLIMB = 20;
+/** 服务器返回操作太快之后，按钮锁定多久 */
+const RATE_LIMIT_COOLDOWN_MS = 60000;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 可被停止按钮打断的等待。
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
+const sleepWhileRunning = async (ms) => {
+  const step = 200;
+  let left = ms;
+  while (left > 0 && !stopFlag) {
+    await sleep(Math.min(step, left));
+    left -= step;
+  }
+};
 
 /**
  * 判断是否被服务器判定为操作过快。
@@ -194,12 +205,20 @@ const isRateLimited = (error) => {
   return text.includes("200400") || text.includes("操作太快");
 };
 
+/**
+ * @param {unknown} error
+ * @returns {string}
+ */
+const errorText = (error) => error?.message || String(error || "");
+
 // 响应式数据
 const isClimbing = ref(false);
 const isBuying = ref(false); // 购买小鱼干状态
 const showBuyEnergyDialog = ref(false); // 购买弹窗显示
 const buyEnergyNum = ref(1); // 购买数量（1-100）
 const climbTimeout = ref(null); // 用于超时重置状态
+const rateLimited = ref(false);
+let rateLimitTimer = null;
 // 最后一次爬塔结果
 
 // 计算属性 - 从gameData中获取塔相关信息
@@ -235,8 +254,21 @@ const towerEnergy = computed(() => {
 const canClimb = computed(() => {
   const hasEnergy = towerEnergy.value > 0;
   const notClimbing = !isClimbing.value;
-  return hasEnergy && notClimbing;
+  return hasEnergy && notClimbing && !rateLimited.value;
 });
+
+/**
+ * 服务器已经判定操作太快时立刻停，并锁住按钮，避免继续打被限制的接口。
+ */
+const markRateLimited = () => {
+  rateLimited.value = true;
+  stopFlag = true;
+  if (rateLimitTimer) clearTimeout(rateLimitTimer);
+  rateLimitTimer = setTimeout(() => {
+    rateLimited.value = false;
+    rateLimitTimer = null;
+  }, RATE_LIMIT_COOLDOWN_MS);
+};
 
 // ==================== 购买小鱼干 ====================
 // 接口来源：逆向 game bundle (game/index.140bc.jsc) 解密后源码
@@ -328,6 +360,11 @@ const startTowerClimb = async () => {
     return;
   }
 
+  if (rateLimited.value) {
+    message.warning("服务器刚限制过操作，请一分钟后再爬");
+    return;
+  }
+
   if (!canClimb.value) {
     message.warning("体力不足或正在爬塔中");
     return;
@@ -341,13 +378,13 @@ const startTowerClimb = async () => {
 
   isClimbing.value = true;
   stopFlag = false;
+  tokenStore.gameData.towerSideEffectsPaused = true;
   let climbCount = 0;
-  let rateLimitStreak = 0;
+  let claimedFloor = 0;
 
   try {
     const tokenId = tokenStore.selectedToken.id;
-    let role = await tokenStore.sendGetRoleInfo(tokenId);
-    let energy = role?.role?.tower?.energy || 0;
+    let energy = towerEnergy.value;
 
     while (!stopFlag && climbCount < MAX_CLIMB && energy > 0) {
       try {
@@ -358,45 +395,66 @@ const startTowerClimb = async () => {
           10000,
         );
         climbCount++;
-        rateLimitStreak = 0;
         energy = Math.max(0, energy - 1);
+        const tower = roleInfo.value?.role?.tower;
+        if (tower) tower.energy = energy;
       } catch (error) {
         if (stopFlag) break;
-        if (!isRateLimited(error)) throw error;
-        rateLimitStreak++;
-        if (rateLimitStreak >= MAX_RATE_LIMIT_STREAK) {
-          message.warning("操作过快，已暂停爬塔，请稍后再试");
+        const text = errorText(error);
+        if (isRateLimited(error)) {
+          markRateLimited();
+          message.warning("服务器提示操作太快，已停止。请一分钟后再试");
           break;
         }
-        message.warning(
-          `操作过快，${RATE_LIMIT_WAIT_MS / 1000} 秒后再继续`,
-        );
-        await sleep(RATE_LIMIT_WAIT_MS);
-        continue;
+        if (text.includes("1500020") || text.includes("能量不足")) {
+          break;
+        }
+        if (text.includes("1500010") || text.includes("已经全部通关")) {
+          message.info("咸将塔已全部通关");
+          break;
+        }
+        if (text.includes("1500040") || text.includes("奖励未领取")) {
+          const towerId = roleInfo.value?.role?.tower?.id || 0;
+          const rewardFloor = Math.floor(towerId / 10);
+          if (!rewardFloor || claimedFloor === rewardFloor) {
+            message.warning("层数奖励未领取，已停止，避免重复请求");
+            break;
+          }
+          claimedFloor = rewardFloor;
+          await sleepWhileRunning(CLIMB_GAP_MS);
+          if (stopFlag) break;
+          await tokenStore.sendMessageWithPromise(
+            tokenId,
+            "tower_claimreward",
+            { rewardId: rewardFloor },
+            8000,
+          );
+          await sleepWhileRunning(CLIMB_GAP_MS);
+          continue;
+        }
+        throw error;
       }
 
-      if (stopFlag || energy <= 0) break;
-
-      // 开战之后先等冷却，再决定要不要核对体力
-      await sleep(CLIMB_GAP_MS);
-      if (stopFlag) break;
-
-      if (climbCount % ENERGY_REFRESH_EVERY === 0) {
-        role = await tokenStore.sendGetRoleInfo(tokenId);
-        const serverEnergy = role?.role?.tower?.energy;
-        if (typeof serverEnergy === "number") energy = serverEnergy;
-      }
+      if (stopFlag || energy <= 0 || climbCount >= MAX_CLIMB) break;
+      await sleepWhileRunning(CLIMB_GAP_MS);
     }
 
-    if (stopFlag) {
-      message.info(`已停止，本次爬塔 ${climbCount} 次`);
-    } else if (rateLimitStreak < MAX_RATE_LIMIT_STREAK) {
+    if (!rateLimited.value && !stopFlag) {
       message.success(
-        `已自动爬塔 ${climbCount} 次，体力已耗尽或达到上限。`,
+        climbCount >= MAX_CLIMB
+          ? `本次已爬 ${climbCount} 层，请稍后再继续`
+          : `已爬塔 ${climbCount} 次，体力已用完`,
       );
     }
   } catch (error) {
-    message.error(`批量爬塔失败: ${error.message || "未知错误"}`);
+    if (isRateLimited(error)) {
+      markRateLimited();
+      message.warning("服务器提示操作太快，已停止。请一分钟后再试");
+    } else {
+      message.error(`批量爬塔失败: ${error.message || "未知错误"}`);
+    }
+  } finally {
+    tokenStore.gameData.towerSideEffectsPaused = false;
   }
 
   // 清除超时并重置状态
@@ -430,10 +488,8 @@ const getTowerInfo = async () => {
     if (wsStatus !== "connected") {
       return;
     }
-    // 首先获取角色信息，这包含了塔的数据
+    // 塔层和体力都在角色信息里，只发这一条
     tokenStore.sendMessage(tokenId, "role_getroleinfo");
-    // 直接请求塔信息
-    tokenStore.sendMessage(tokenId, "tower_getinfo");
   } catch (error) {
     // 获取塔信息失败：静默，避免噪声
   }
@@ -475,15 +531,7 @@ watch(
   (newResult, oldResult) => {
     if (newResult && newResult.timestamp !== oldResult?.timestamp) {
       // 显示爬塔结果消息
-      if (newResult.success) {
-        message.success("咸将塔挑战成功！");
-
-        if (newResult.autoReward) {
-          setTimeout(() => {
-            message.success(`自动领取第${newResult.rewardFloor}层奖励`);
-          }, 1000);
-        }
-      } else {
+      if (!isClimbing.value && !newResult.success) {
         message.error("咸将塔挑战失败");
       }
 
@@ -495,6 +543,15 @@ watch(
 );
 
 // 生命周期
+onUnmounted(() => {
+  stopFlag = true;
+  tokenStore.gameData.towerSideEffectsPaused = false;
+  if (rateLimitTimer) {
+    clearTimeout(rateLimitTimer);
+    rateLimitTimer = null;
+  }
+});
+
 onMounted(() => {
   // 检查WebSocket客户端
   if (tokenStore.selectedToken) {

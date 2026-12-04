@@ -52,6 +52,7 @@ export const TowerPlugin = ({ onSome }: EVM) => {
 
     // 处理"上座塔奖励未领取"错误 (1500040)
     if ((data as any).code === 1500040) {
+      if (data.gameData.value.towerSideEffectsPaused) return;
       gameLogger.warn(
         `爬塔失败: 上座塔奖励未领取 (Code: 1500040) - 尝试自动领取`,
       );
@@ -111,8 +112,9 @@ export const TowerPlugin = ({ onSome }: EVM) => {
     const layer = towerId % 10;
     const rewardFloor = Math.floor(towerId / 10);
 
-    // 如果是新层数的第一层(layer=0)，检查是否有奖励可领取
-    if (layer === 0) {
+    // 如果是新层数的第一层(layer=0)，检查是否有奖励可领取。
+    // 手动爬塔自己串行领奖，这里再发会和开战叠在一起。
+    if (layer === 0 && !gameData.value.towerSideEffectsPaused) {
       setTimeout(() => {
         const roleInfo = gameData.value.roleInfo;
         const towerRewards = roleInfo?.role?.tower?.reward;
@@ -139,6 +141,7 @@ export const TowerPlugin = ({ onSome }: EVM) => {
         gameLogger.warn("爬塔战斗开始响应为空");
         return;
       }
+      if (data.gameData.value.towerSideEffectsPaused) return;
       // 奖励领取成功后更新角色信息
       setTimeout(() => {
         client?.send("role_getroleinfo", {});
