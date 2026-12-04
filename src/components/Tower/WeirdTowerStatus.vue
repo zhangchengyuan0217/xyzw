@@ -954,10 +954,26 @@ function normalizeEvoTeams(result) {
   return teams;
 }
 
+function teamIdFromType(typ) {
+  const index = EVO_TOWER_TEAM_TYPES.indexOf(Number(typ));
+  return index >= 0 ? index + 1 : 0;
+}
+
+// 游戏回包里有两处：顶层 usePresetTeamType，以及 evoTower.presetTeamType。
+// 布阵页签跟着 usePresetTeamType。只读塔里的字段时，保存成功也会被刷回阵容1。
+function activeTypeFromInfo(info) {
+  const root = Number(info?.usePresetTeamType || 0);
+  const tower = Number(
+    info?.evoTower?.presetTeamType || info?.presetTeamType || 0,
+  );
+  if (EVO_TOWER_TEAM_TYPES.includes(root)) return root;
+  if (EVO_TOWER_TEAM_TYPES.includes(tower)) return tower;
+  return 0;
+}
+
 function syncActiveEvoTeam() {
-  const typ = Number(weirdTowerData.value?.presetTeamType || 0);
-  const index = EVO_TOWER_TEAM_TYPES.indexOf(typ);
-  currentTeam.value = index >= 0 ? index + 1 : 0;
+  const id = teamIdFromType(activeTypeFromInfo(evoTowerInfo.value));
+  if (id) currentTeam.value = id;
 }
 
 function heroesOf(teamId) {
@@ -1038,6 +1054,7 @@ const selectTeam = async (teamId) => {
   }
   const previous = currentTeam.value;
   switchingTeam.value = true;
+  currentTeam.value = teamId;
   const tokenId = tokenStore.selectedToken.id;
   try {
     const battleTeam = new Map(
@@ -1058,11 +1075,21 @@ const selectTeam = async (teamId) => {
       8000,
     );
     if (tokenStore.selectedToken?.id !== tokenId) return;
+    let confirmed = 0;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await refreshEvoTower(tokenId);
+      confirmed = teamIdFromType(activeTypeFromInfo(evoTowerInfo.value));
+      if (!confirmed || confirmed === teamId) break;
+      await sleep(400);
+    }
+    if (tokenStore.selectedToken?.id !== tokenId) return;
+    if (confirmed && confirmed !== teamId) {
+      currentTeam.value = confirmed;
+      message.warning(`游戏仍在使用阵容${confirmed}`);
+      return;
+    }
     currentTeam.value = teamId;
-    await refreshEvoTower(tokenId);
-    syncActiveEvoTeam();
-    if (!currentTeam.value) currentTeam.value = teamId;
-    message.success(`已切换到阵容${currentTeam.value}`);
+    message.success(`已切换到阵容${teamId}`);
   } catch (error) {
     currentTeam.value = previous;
     message.error(`切换阵容失败：${error?.message || error}`);
