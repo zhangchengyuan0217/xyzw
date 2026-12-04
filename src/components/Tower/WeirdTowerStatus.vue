@@ -1151,6 +1151,7 @@ const claimPendingChapterRewards = async (tokenId) => {
         5000,
       );
       claimed++;
+      // 领奖回包里只有 rewardTowerId 有效。energy 和 towerId 会是 0，体力和层数要等下面的查询。
       const claimedChapter = Number(res?.evoTower?.rewardTowerId || 0);
       const clearedChapter = Math.floor(Number(currentTowerId.value || 0) / 10);
       if (claimedChapter > 0) {
