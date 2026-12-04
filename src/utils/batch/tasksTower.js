@@ -594,12 +594,11 @@ export function createTasksTower(deps) {
             if (nextTowerId <= lastTowerId || lastWin === false) {
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 这一层没有打过，停止爬怪异塔`,
+                message: `${token.name} 这一层没有打过，继续爬怪异塔`,
                 type: "warning",
               });
-              break;
             }
-            lastTowerId = nextTowerId;
+            if (nextTowerId > lastTowerId) lastTowerId = nextTowerId;
 
             const claimedChapters = await claimPendingEvoTowerRewards(
               tokenStore,

@@ -824,9 +824,7 @@ const startTowerClimb = async () => {
           rewardRecoveries = 0;
         } else {
           loseCount.value += 1;
-          finishedBecause = "stuck";
-          message.warning("这一层没有打过，已停止");
-          break;
+          winsSincePause = 0;
         }
 
         // 章没变时不再查塔。只有可能要领章节奖励时才再查一次，用查询结果决定领不领
