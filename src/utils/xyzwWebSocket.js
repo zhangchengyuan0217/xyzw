@@ -313,6 +313,8 @@ export function registerDefaultCommands(reg) {
     .register("presetteam_getinfo")
     .register("presetteam_setteam")
     .register("presetteam_saveteam", { teamId: 1 })
+    .register("presetteam_typegetinfo")
+    .register("presetteam_typesetteam")
     .register("role_gettargetteam")
     .register("hero_exchange")
     .register("hero_gointobattle")

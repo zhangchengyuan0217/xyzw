@@ -91,7 +91,9 @@
       <div class="section-head">
         <div>
           <h3 class="section-title">阵容切换</h3>
-          <p class="section-sub">当前阵容：阵容{{ currentTeam }}</p>
+          <p class="section-sub">
+            当前阵容：{{ currentTeam ? `阵容${currentTeam}` : "未选择" }}
+          </p>
         </div>
         <button
           class="ghost-button small"
@@ -246,9 +248,11 @@ const winCount = ref(0);
 const loseCount = ref(0);
 const teamLoading = ref(false);
 const switchingTeam = ref(false);
-const currentTeam = ref(1);
-const availableTeams = ref([1, 2, 3]);
+const currentTeam = ref(0);
+const EVO_TOWER_TEAM_TYPES = [201, 202, 203, 204];
+const availableTeams = ref([1, 2, 3, 4]);
 const teamsForTokenId = ref("");
+const evoTeams = ref({});
 const itemTimeout = ref(null); // 用于道具使用超时
 const mergeTimeout = ref(null); // 用于合成超时
 // 最后一次爬塔结果
@@ -918,36 +922,46 @@ const refreshTower = async () => {
   }
 };
 
-const presetTeamRaw = computed(() => {
-  const tokenId = tokenStore.selectedToken?.id;
-  if (!tokenId || teamsForTokenId.value !== tokenId) return null;
-  return tokenStore.gameData?.presetTeam ?? null;
-});
-
-function normalizePresetTeam(raw) {
-  if (!raw) return { useTeamId: 1, teams: {} };
-  const root = raw.presetTeamInfo ?? raw;
-  const useTeamId = root.useTeamId ?? root.presetTeamInfo?.useTeamId ?? 1;
-  const dict = root.presetTeamInfo ?? root;
-  const teams = {};
-  const teamIds = Object.keys(dict || {}).filter((key) => /^\d+$/.test(key));
-  for (const idStr of teamIds) {
-    const node = dict[idStr];
-    if (node?.teamInfo) {
-      teams[Number(idStr)] = { teamInfo: node.teamInfo };
-    } else if (node && typeof node === "object") {
-      teams[Number(idStr)] = { teamInfo: node };
-    } else {
-      teams[Number(idStr)] = { teamInfo: {} };
-    }
-  }
-  return { useTeamId: Number(useTeamId) || 1, teams };
+function teamEntries(value) {
+  if (!value) return [];
+  if (value instanceof Map) return [...value.entries()];
+  if (typeof value === "object") return Object.entries(value);
+  return [];
 }
 
-const presetTeam = computed(() => normalizePresetTeam(presetTeamRaw.value));
+function normalizeEvoTeams(result) {
+  const map =
+    result?.presetTeamMap ||
+    result?.presetTeam ||
+    (result && (result[201] || result["201"]) ? result : {});
+  const teams = {};
+  EVO_TOWER_TEAM_TYPES.forEach((typ, index) => {
+    const node = map[typ] || map[String(typ)] || {};
+    const teamInfo = {};
+    for (const [slot, hero] of teamEntries(node.teamInfo || node.battleTeam)) {
+      const heroId =
+        hero?.heroId ?? hero?.id ?? (typeof hero === "number" ? hero : 0);
+      if (!heroId) continue;
+      teamInfo[Number(slot)] = { heroId: Number(heroId) };
+    }
+    teams[index + 1] = {
+      typ,
+      teamInfo,
+      weaponId: Number(node.weapon?.weaponId ?? node.lordWeaponId ?? 0) || 0,
+      petUId: node.petUId || node.petUid || "",
+    };
+  });
+  return teams;
+}
+
+function syncActiveEvoTeam() {
+  const typ = Number(weirdTowerData.value?.presetTeamType || 0);
+  const index = EVO_TOWER_TEAM_TYPES.indexOf(typ);
+  currentTeam.value = index >= 0 ? index + 1 : 0;
+}
 
 function heroesOf(teamId) {
-  const team = presetTeam.value.teams[teamId]?.teamInfo;
+  const team = evoTeams.value[teamId]?.teamInfo;
   if (!team) return [];
   return Object.entries(team)
     .map(([pos, hero]) => {
@@ -976,39 +990,29 @@ const teamCards = computed(() =>
   })),
 );
 
-const syncTeams = () => {
-  const ids = Object.keys(presetTeam.value.teams)
-    .map(Number)
-    .filter((id) => !Number.isNaN(id))
-    .sort((a, b) => a - b);
-  availableTeams.value = ids.length ? ids : [1, 2, 3];
-  currentTeam.value = presetTeam.value.useTeamId || 1;
-};
-
 const loadTeams = async (force = false, quiet = false) => {
   if (!tokenStore.selectedToken) {
     message.warning("请先选择Token");
     return;
   }
   const tokenId = tokenStore.selectedToken.id;
-  if (!force && teamsForTokenId.value === tokenId && presetTeamRaw.value) {
-    syncTeams();
+  if (!force && teamsForTokenId.value === tokenId) {
+    syncActiveEvoTeam();
     return;
   }
   teamLoading.value = true;
   try {
     const result = await tokenStore.sendMessageWithPromise(
       tokenId,
-      "presetteam_getinfo",
-      {},
+      "presetteam_typegetinfo",
+      { types: EVO_TOWER_TEAM_TYPES },
       8000,
     );
     if (tokenStore.selectedToken?.id !== tokenId) return;
-    tokenStore.$patch((state) => {
-      state.gameData = { ...(state.gameData ?? {}), presetTeam: result };
-    });
+    evoTeams.value = normalizeEvoTeams(result);
     teamsForTokenId.value = tokenId;
-    syncTeams();
+    await refreshEvoTower(tokenId);
+    syncActiveEvoTeam();
     if (force && !quiet) message.success("已获取阵容");
   } catch (error) {
     if (tokenStore.selectedToken?.id !== tokenId) return;
@@ -1019,29 +1023,46 @@ const loadTeams = async (force = false, quiet = false) => {
 };
 
 const selectTeam = async (teamId) => {
-  if (
-    switchingTeam.value ||
-    teamLoading.value ||
-    currentTeam.value === teamId
-  ) {
+  if (switchingTeam.value || teamLoading.value || currentTeam.value === teamId) {
     return;
   }
   if (!tokenStore.selectedToken) {
     message.warning("请先选择Token");
     return;
   }
+  const team = evoTeams.value[teamId];
+  const heroes = Object.values(team?.teamInfo || {});
+  if (!heroes.length) {
+    message.warning("这个爬塔阵容还没有武将");
+    return;
+  }
   const previous = currentTeam.value;
   switchingTeam.value = true;
+  const tokenId = tokenStore.selectedToken.id;
   try {
+    const battleTeam = new Map(
+      Object.entries(team.teamInfo).map(([slot, hero]) => [
+        Number(slot),
+        Number(hero.heroId),
+      ]),
+    );
     await tokenStore.sendMessageWithPromise(
-      tokenStore.selectedToken.id,
-      "presetteam_saveteam",
-      { teamId },
+      tokenId,
+      "presetteam_typesetteam",
+      {
+        typ: team.typ,
+        battleTeam,
+        lordWeaponId: team.weaponId || 0,
+        petUId: team.petUId || "",
+      },
       8000,
     );
+    if (tokenStore.selectedToken?.id !== tokenId) return;
     currentTeam.value = teamId;
-    message.success(`已切换到阵容${teamId}`);
-    await loadTeams(true, true);
+    await refreshEvoTower(tokenId);
+    syncActiveEvoTeam();
+    if (!currentTeam.value) currentTeam.value = teamId;
+    message.success(`已切换到阵容${currentTeam.value}`);
   } catch (error) {
     currentTeam.value = previous;
     message.error(`切换阵容失败：${error?.message || error}`);
@@ -1205,8 +1226,8 @@ watch(
   (newToken, oldToken) => {
     if (newToken && newToken.id !== oldToken?.id) {
       teamsForTokenId.value = "";
-      currentTeam.value = 1;
-      availableTeams.value = [1, 2, 3];
+      evoTeams.value = {};
+      currentTeam.value = 0;
       // 检查WebSocket是否已连接
       const status = tokenStore.getWebSocketStatus(newToken.id);
       if (status === "connected") {
@@ -1235,7 +1256,6 @@ onUnmounted(() => {
   if (rateLimitTimer) clearTimeout(rateLimitTimer);
 });
 
-watch(presetTeamRaw, syncTeams, { deep: true });
 </script>
 
 <style scoped lang="scss">
