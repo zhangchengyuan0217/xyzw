@@ -5,14 +5,15 @@ import { getTowerActId } from "../towerActId.js";
  * 爬塔类任务
  * 包含: climbTower, climbWeirdTower, batchClaimFreeEnergy
  */
-import { normalizeWeirdTowerMaxClimb } from "../towerClimbLimit.js";
-
-/** 准备开战与正式开战之间的间隔，避免两条战斗指令连发 */
-const WEIRD_TOWER_READY_GAP_MS = 1500;
-/** 打完一层后再查状态，给服务器留出结算时间 */
-const WEIRD_TOWER_AFTER_FIGHT_MS = 3000;
+/** 准备开战到上报结果的间隔，和怪异塔页面一致 */
+const WEIRD_TOWER_READY_GAP_MS = 1000;
+/** 上报结果后再处理这一层 */
+const WEIRD_TOWER_AFTER_FIGHT_MS = 1000;
 /** 领奖、补领之间的间隔 */
 const WEIRD_TOWER_CLAIM_GAP_MS = 1000;
+/** 连胜这么多场后停一下，和游戏里的自动爬塔一样 */
+const WEIRD_TOWER_WINS_BEFORE_PAUSE = 5;
+const WEIRD_TOWER_WIN_PAUSE_MS = 3000;
 /** 多账号并行时错开开战，避免同一时刻扎堆打塔 */
 const WEIRD_TOWER_ACCOUNT_STAGGER_MS = 1500;
 
@@ -156,8 +157,25 @@ export function createTasksTower(deps) {
     currentRunningTokenId,
     currentSettings,
     loadSettings,
-    weirdTowerMaxClimb,
   } = deps;
+
+  const sleepUntilStopped = async (ms) => {
+    const step = 200;
+    let left = ms;
+    while (left > 0 && !shouldStop.value) {
+      await sleep(Math.min(step, left));
+      left -= step;
+    }
+  };
+
+  const isChapterRewardBlocked = (error) =>
+    String(error?.message || error || "").includes("12200020");
+
+  const isEnergyEmpty = (error) =>
+    /1500020|能量不足/.test(String(error?.message || error || ""));
+
+  const isTowerCleared = (error) =>
+    /1500010|已经全部通关/.test(String(error?.message || error || ""));
 
   /**
    * 爬塔
@@ -429,10 +447,22 @@ export function createTasksTower(deps) {
       tokenStatus.value[tokenId] = "running";
 
       const token = tokens.value.find((t) => t.id === tokenId);
-      // 加载该Token的独立配置，如果未找到则回退到currentSettings
-      const tokenSettings = loadSettings
-        ? loadSettings(tokenId) || currentSettings
-        : currentSettings;
+      let count = 0;
+      const logClaim = (claimMessage, type) =>
+        addLog({
+          time: new Date().toLocaleTimeString(),
+          message: `${token.name} ${claimMessage}`,
+          type,
+        });
+      const loadEvoTower = async () => {
+        const info = await tokenStore.sendMessageWithPromise(
+          tokenId,
+          "evotower_getinfo",
+          {},
+          5000,
+        );
+        return info?.evoTower || null;
+      };
 
       try {
         addLog({
@@ -443,89 +473,47 @@ export function createTasksTower(deps) {
 
         await ensureConnection(tokenId);
 
-        const teamInfo = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "presetteam_getinfo",
-          {},
-          5000,
-        );
-        if (!teamInfo || !teamInfo.presetTeamInfo) {
+        // 使用账号上已经保存的怪异塔阵容，不再改通用预设阵容
+        let tower = await loadEvoTower();
+        if (!tower) {
+          tokenStatus.value[tokenId] = "failed";
           addLog({
             time: new Date().toLocaleTimeString(),
-            message: `阵容信息异常: ${JSON.stringify(teamInfo)}`,
-            type: "warning",
+            message: `${token.name} 没有拿到怪异塔信息，已停止`,
+            type: "error",
           });
+          return;
         }
-
-        const currentFormation = teamInfo?.presetTeamInfo?.useTeamId;
-        let Isswitching = false;
-        if (currentFormation === tokenSettings.towerFormation) {
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `当前已是阵容${tokenSettings.towerFormation}，无需切换`,
-            type: "info",
-          });
-        } else {
-          await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "presetteam_saveteam",
-            { teamId: tokenSettings.towerFormation },
-            5000,
-          );
-          Isswitching = true;
-          addLog({
-            time: new Date().toLocaleTimeString(),
-            message: `成功切换到阵容${tokenSettings.towerFormation}`,
-            type: "info",
-          });
-        }
-
-        // 获取怪异塔信息
-        const evotowerinfo1 = await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "evotower_getinfo",
-          {},
-          5000,
-        );
-
-        let currentEnergy = evotowerinfo1?.evoTower?.energy;
 
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 初始能量: ${currentEnergy}`,
+          message: `${token.name} 初始小鱼干: ${tower.energy}`,
           type: "info",
         });
 
-        // 爬塔前先补领未领取的章节奖励，否则 evotower_readyfight 会被拒绝（12200020）
         await claimPendingEvoTowerRewards(
           tokenStore,
           tokenId,
-          evotowerinfo1?.evoTower,
-          (message, type) =>
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} ${message}`,
-              type,
-            }),
+          tower,
+          logClaim,
         );
-
-        let count = 0;
-        let lastTowerId = Number(evotowerinfo1?.evoTower?.towerId || 0);
-        const MAX_CLIMB = normalizeWeirdTowerMaxClimb(
-          weirdTowerMaxClimb?.value ?? weirdTowerMaxClimb,
-        );
-        let consecutiveFailures = 0;
+        tower = (await loadEvoTower()) || tower;
+        let energy = Number(tower?.energy || 0);
+        let winsSincePause = 0;
+        let rewardRecoveries = 0;
+        let finishedBecause = "energy";
 
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 本次最多爬怪异塔 ${MAX_CLIMB} 次，每层至少间隔约 5 秒`,
+          message: `${token.name} 小鱼干用完才停止；没打过的层会继续打`,
           type: "info",
         });
 
-        while (currentEnergy > 0 && count < MAX_CLIMB && !shouldStop.value) {
+        while (!shouldStop.value && energy > 0) {
+          const floorBefore = Number(tower?.towerId || 0);
+          let fought = false;
+          let fightRes = null;
           try {
-            let fought = false;
-            let fightRes = null;
             await enqueueWeirdTowerFight(async () => {
               await tokenStore.sendMessageWithPromise(
                 tokenId,
@@ -533,7 +521,7 @@ export function createTasksTower(deps) {
                 {},
                 5000,
               );
-              await sleep(WEIRD_TOWER_READY_GAP_MS);
+              await sleepUntilStopped(WEIRD_TOWER_READY_GAP_MS);
               if (shouldStop.value) return;
               fightRes = await tokenStore.sendMessageWithPromise(
                 tokenId,
@@ -548,170 +536,168 @@ export function createTasksTower(deps) {
               );
               fought = true;
             });
-            if (!fought) break;
-
-            count++;
-            consecutiveFailures = 0;
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `${token.name} 爬怪异塔第 ${count} 次`,
-              type: "info",
-            });
-
-            await sleep(WEIRD_TOWER_AFTER_FIGHT_MS);
-            if (shouldStop.value) break;
-
-            const fightTowerId = Number(fightRes?.evoTower?.towerId || 0);
-            const knownRewardId = Number(
-              evotowerinfo1?.evoTower?.rewardTowerId || 0,
-            );
-            let evotowerinfo2 = null;
+          } catch (error) {
             if (
-              fightTowerId > 0 &&
-              Math.floor(fightTowerId / 10) - knownRewardId <= 0
+              isWeirdTowerRateLimited(error) ||
+              !isChapterRewardBlocked(error)
             ) {
-              evotowerinfo2 = {
-                evoTower: {
-                  ...fightRes.evoTower,
-                  rewardTowerId: knownRewardId,
-                },
-              };
-            } else {
-              evotowerinfo2 = await tokenStore.sendMessageWithPromise(
-                tokenId,
-                "evotower_getinfo",
-                {},
-                5000,
-              );
-              if (evotowerinfo2?.evoTower) {
-                evotowerinfo1 = evotowerinfo2;
-              }
+              throw error;
             }
-            const nextTowerId = Number(evotowerinfo2?.evoTower?.towerId || 0);
-            if (nextTowerId > lastTowerId) lastTowerId = nextTowerId;
-
-            const claimedChapters = await claimPendingEvoTowerRewards(
-              tokenStore,
-              tokenId,
-              evotowerinfo2?.evoTower,
-              (message, type) =>
-                addLog({
-                  time: new Date().toLocaleTimeString(),
-                  message: `${token.name} ${message}`,
-                  type,
-                }),
-            );
-            if (claimedChapters > 0) {
-              await sleep(WEIRD_TOWER_CLAIM_GAP_MS);
-              try {
-                const evotowerinfoRefresh1 =
-                  await tokenStore.sendMessageWithPromise(
-                    tokenId,
-                    "evotower_getinfo",
-                    {},
-                    5000,
-                  );
-                currentEnergy = evotowerinfoRefresh1?.evoTower?.energy || 0;
-                lastTowerId = Number(
-                  evotowerinfoRefresh1?.evoTower?.towerId || lastTowerId,
-                );
-                if (evotowerinfoRefresh1?.evoTower) {
-                  evotowerinfo1 = evotowerinfoRefresh1;
-                }
-              } catch (e) {
-                // 忽略刷新失败
-              }
-            } else {
-              const nextEnergy = evotowerinfo2?.evoTower?.energy;
-              currentEnergy =
-                nextEnergy === undefined || nextEnergy === null
-                  ? Math.max(0, currentEnergy - 1)
-                  : nextEnergy;
-            }
-          } catch (err) {
-            if (isWeirdTowerRateLimited(err)) {
+            rewardRecoveries += 1;
+            if (rewardRecoveries > 1) {
+              finishedBecause = "stuck";
               addLog({
                 time: new Date().toLocaleTimeString(),
-                message: `${token.name} 操作过快，已停止爬怪异塔`,
-                type: "error",
-              });
-              break;
-            }
-
-            if (err?.message && String(err.message).includes("12200020")) {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} 章节奖励未领完，停止爬怪异塔`,
-                type: "error",
-              });
-              break;
-            }
-
-            if (
-              err?.message &&
-              /1500020|1500010|能量不足|已经全部通关/.test(String(err.message))
-            ) {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} ${err.message}`,
+                message: `${token.name} 章节奖励领完后仍然不能开战，已停止`,
                 type: "warning",
               });
               break;
             }
+            tower = (await loadEvoTower()) || tower;
+            await claimPendingEvoTowerRewards(
+              tokenStore,
+              tokenId,
+              tower,
+              logClaim,
+            );
+            tower = (await loadEvoTower()) || tower;
+            energy = Number(tower?.energy || 0);
+            continue;
+          }
+          if (!fought) break;
 
-            consecutiveFailures++;
-            addLog({
-              time: new Date().toLocaleTimeString(),
-              message: `战斗出错: ${err.message} (重试 ${consecutiveFailures}/3)`,
-              type: "warning",
-            });
+          count++;
+          addLog({
+            time: new Date().toLocaleTimeString(),
+            message: `${token.name} 爬怪异塔第 ${count} 次`,
+            type: "info",
+          });
+          await sleepUntilStopped(WEIRD_TOWER_AFTER_FIGHT_MS);
+          if (shouldStop.value) break;
 
-            if (consecutiveFailures >= 3) {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} 连续失败次数过多，停止爬怪异塔`,
-                type: "error",
-              });
-              break;
+          // 开战回包里的 rewardTowerId 固定是 0，不能覆盖上一份查询结果
+          const fightTower = fightRes?.evoTower;
+          const fightTowerId = Number(fightTower?.towerId || 0);
+          if (fightTowerId > 0) {
+            tower = {
+              ...fightTower,
+              rewardTowerId: Number(tower?.rewardTowerId || 0),
+            };
+          } else {
+            tower = (await loadEvoTower()) || tower;
+          }
+
+          const nextId = Number(tower?.towerId || 0);
+          energy = Number(tower?.energy == null ? 0 : tower.energy);
+          const winList = fightRes?.winList;
+          const lastWin =
+            winList && winList.length
+              ? winList[winList.length - 1]
+              : undefined;
+          const advanced = nextId > floorBefore && lastWin !== false;
+          if (advanced) {
+            winsSincePause += 1;
+            rewardRecoveries = 0;
+          } else {
+            winsSincePause = 0;
+          }
+
+          if (
+            Math.floor(nextId / 10) - Number(tower?.rewardTowerId || 0) >
+            0
+          ) {
+            tower = (await loadEvoTower()) || tower;
+            energy = Number(tower?.energy || 0);
+            const refreshedId = Number(tower?.towerId || 0);
+            if (
+              Math.floor(refreshedId / 10) -
+                Number(tower?.rewardTowerId || 0) >
+              0
+            ) {
+              await claimPendingEvoTowerRewards(
+                tokenStore,
+                tokenId,
+                tower,
+                logClaim,
+              );
+              tower = (await loadEvoTower()) || tower;
+              energy = Number(tower?.energy || 0);
             }
+          }
 
-            await sleep(3000);
+          if (energy <= 0 || shouldStop.value) break;
+          if (winsSincePause >= WEIRD_TOWER_WINS_BEFORE_PAUSE) {
+            winsSincePause = 0;
+            await sleepUntilStopped(WEIRD_TOWER_WIN_PAUSE_MS);
+          }
+        }
 
-            try {
-              const evotowerinfoRefresh2 =
+        if (shouldStop.value) finishedBecause = "manual";
+        if (!shouldStop.value && finishedBecause === "energy") {
+          try {
+            const freeEnergyResult = await tokenStore.sendMessageWithPromise(
+              tokenId,
+              "mergebox_getinfo",
+              { actType: 1 },
+              5000,
+            );
+            if (freeEnergyResult?.mergeBox?.freeEnergy > 0) {
+              await sleepUntilStopped(WEIRD_TOWER_AFTER_FIGHT_MS);
+              if (!shouldStop.value) {
                 await tokenStore.sendMessageWithPromise(
                   tokenId,
-                  "evotower_getinfo",
-                  {},
+                  "mergebox_claimfreeenergy",
+                  { actType: 1 },
                   5000,
                 );
-              currentEnergy = evotowerinfoRefresh2?.evoTower?.energy || 0;
-            } catch (e) {
-              // 忽略刷新失败
+                addLog({
+                  time: new Date().toLocaleTimeString(),
+                  message: `${token.name} 成功领取免费道具 ${freeEnergyResult.mergeBox.freeEnergy} 个`,
+                  type: "success",
+                });
+              }
+            }
+          } catch (error) {
+            if (isWeirdTowerRateLimited(error)) {
+              addLog({
+                time: new Date().toLocaleTimeString(),
+                message: `${token.name} 爬塔已结束，领取免费道具时发送太频繁`,
+                type: "warning",
+              });
             }
           }
         }
-        if (Isswitching) {
-          await tokenStore.sendMessageWithPromise(
-            tokenId,
-            "presetteam_saveteam",
-            { teamId: currentFormation },
-            5000,
-          );
-        }
+
+        const finishText =
+          finishedBecause === "manual"
+            ? `已停止，本次爬塔 ${count} 次`
+            : finishedBecause === "stuck"
+              ? `已停止，本次爬塔 ${count} 次`
+              : `小鱼干已用完，本次爬塔 ${count} 次`;
         tokenStatus.value[tokenId] = "completed";
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `=== ${token.name} 爬怪异塔结束，共 ${count} 次 ===`,
+          message: `=== ${token.name} ${finishText} ===`,
           type: "success",
         });
       } catch (error) {
         console.error(error);
-        tokenStatus.value[tokenId] = "failed";
+        let text = `爬怪异塔失败: ${error?.message || error}`;
+        let type = "error";
+        if (isWeirdTowerRateLimited(error)) {
+          text = `服务器提示发送太频繁，已停止，本次爬塔 ${count} 次`;
+        } else if (isEnergyEmpty(error)) {
+          text = `小鱼干已用完，本次爬塔 ${count} 次`;
+          type = "success";
+        } else if (isTowerCleared(error)) {
+          text = `已全部通关，本次爬塔 ${count} 次`;
+          type = "success";
+        }
+        tokenStatus.value[tokenId] = type === "success" ? "completed" : "failed";
         addLog({
           time: new Date().toLocaleTimeString(),
-          message: `${token.name} 爬怪异塔失败: ${error.message}`,
-          type: "error",
+          message: `${token.name} ${text}`,
+          type,
         });
       } finally {
         tokenStore.closeWebSocketConnection(tokenId);
