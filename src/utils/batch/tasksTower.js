@@ -588,16 +588,6 @@ export function createTasksTower(deps) {
               }
             }
             const nextTowerId = Number(evotowerinfo2?.evoTower?.towerId || 0);
-            const winList = fightRes?.winList;
-            const lastWin =
-              winList && winList.length ? winList[winList.length - 1] : undefined;
-            if (nextTowerId <= lastTowerId || lastWin === false) {
-              addLog({
-                time: new Date().toLocaleTimeString(),
-                message: `${token.name} 这一层没有打过，继续爬怪异塔`,
-                type: "warning",
-              });
-            }
             if (nextTowerId > lastTowerId) lastTowerId = nextTowerId;
 
             const claimedChapters = await claimPendingEvoTowerRewards(
