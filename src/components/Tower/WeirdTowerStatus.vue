@@ -1426,10 +1426,8 @@ watch(presetTeamRaw, syncTeams, { deep: true });
 
 .team-row {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(132px, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-  overflow-x: auto;
 }
 
 .team-card {
