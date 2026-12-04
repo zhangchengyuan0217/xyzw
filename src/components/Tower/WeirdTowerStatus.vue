@@ -35,11 +35,7 @@
           @click="startTowerClimb"
         >
           {{
-            rateLimited
-              ? "请稍后再试"
-              : isClimbing
-                ? "爬塔中..."
-                : "开始爬塔"
+            rateLimited ? "请稍后再试" : isClimbing ? "爬塔中..." : "开始爬塔"
           }}
         </button>
         <button
@@ -217,8 +213,7 @@ const isClimbRateLimited = (error) =>
 const isChapterRewardBlocked = (error) =>
   /12200020/.test(climbErrorText(error));
 
-const isEnergyEmpty = (error) =>
-  /1500020|能量不足/.test(climbErrorText(error));
+const isEnergyEmpty = (error) => /1500020|能量不足/.test(climbErrorText(error));
 
 const isTowerCleared = (error) =>
   /1500010|已经全部通关/.test(climbErrorText(error));
@@ -253,6 +248,7 @@ const teamLoading = ref(false);
 const switchingTeam = ref(false);
 const currentTeam = ref(1);
 const availableTeams = ref([1, 2, 3]);
+const teamsForTokenId = ref("");
 const itemTimeout = ref(null); // 用于道具使用超时
 const mergeTimeout = ref(null); // 用于合成超时
 // 最后一次爬塔结果
@@ -810,9 +806,7 @@ const startTowerClimb = async () => {
         }
 
         const nextId = Number(tower?.towerId || 0);
-        energy = Number(
-          tower?.energy == null ? 0 : tower.energy,
-        );
+        energy = Number(tower?.energy == null ? 0 : tower.energy);
         const winList = fightRes?.winList;
         const lastWin =
           winList && winList.length ? winList[winList.length - 1] : undefined;
@@ -924,7 +918,11 @@ const refreshTower = async () => {
   }
 };
 
-const presetTeamRaw = computed(() => tokenStore.gameData?.presetTeam ?? null);
+const presetTeamRaw = computed(() => {
+  const tokenId = tokenStore.selectedToken?.id;
+  if (!tokenId || teamsForTokenId.value !== tokenId) return null;
+  return tokenStore.gameData?.presetTeam ?? null;
+});
 
 function normalizePresetTeam(raw) {
   if (!raw) return { useTeamId: 1, teams: {} };
@@ -992,27 +990,31 @@ const loadTeams = async (force = false, quiet = false) => {
     message.warning("请先选择Token");
     return;
   }
-  if (!force && presetTeamRaw.value) {
+  const tokenId = tokenStore.selectedToken.id;
+  if (!force && teamsForTokenId.value === tokenId && presetTeamRaw.value) {
     syncTeams();
     return;
   }
   teamLoading.value = true;
   try {
     const result = await tokenStore.sendMessageWithPromise(
-      tokenStore.selectedToken.id,
+      tokenId,
       "presetteam_getinfo",
       {},
       8000,
     );
+    if (tokenStore.selectedToken?.id !== tokenId) return;
     tokenStore.$patch((state) => {
       state.gameData = { ...(state.gameData ?? {}), presetTeam: result };
     });
+    teamsForTokenId.value = tokenId;
     syncTeams();
     if (force && !quiet) message.success("已获取阵容");
   } catch (error) {
+    if (tokenStore.selectedToken?.id !== tokenId) return;
     message.error(`获取阵容失败：${error?.message || error}`);
   } finally {
-    teamLoading.value = false;
+    if (tokenStore.selectedToken?.id === tokenId) teamLoading.value = false;
   }
 };
 
@@ -1126,7 +1128,6 @@ const claimPendingChapterRewards = async (tokenId) => {
     return 0;
   }
 
-  message.info(`检测到 ${pending} 个未领取的章节奖励，先行补领`);
   let claimed = 0;
   while (pending > 0) {
     try {
@@ -1161,7 +1162,7 @@ const claimPendingChapterRewards = async (tokenId) => {
   }
 
   if (claimed > 0) {
-    message.success(`已补领 ${claimed} 个章节通关奖励`);
+    message.success(`已领取 ${claimed} 个通关奖励`);
     await refreshEvoTower(tokenId);
   }
   return claimed;
@@ -1191,8 +1192,9 @@ watch(wsStatus, (newStatus, oldStatus) => {
   if (newStatus === "connected" && oldStatus !== "connected") {
     // 延迟一点时间让WebSocket完全就绪
     setTimeout(() => {
+      if (wsStatus.value !== "connected") return;
       getTowerInfo();
-      loadTeams(false);
+      loadTeams(true, true);
     }, 1000);
   }
 });
@@ -1202,11 +1204,14 @@ watch(
   () => tokenStore.selectedToken,
   (newToken, oldToken) => {
     if (newToken && newToken.id !== oldToken?.id) {
+      teamsForTokenId.value = "";
+      currentTeam.value = 1;
+      availableTeams.value = [1, 2, 3];
       // 检查WebSocket是否已连接
       const status = tokenStore.getWebSocketStatus(newToken.id);
       if (status === "connected") {
         getTowerInfo();
-        loadTeams(false);
+        loadTeams(true, true);
       }
     }
   },
@@ -1222,7 +1227,7 @@ onMounted(() => {
   // 组件挂载时获取塔信息
   if (tokenStore.selectedToken && wsStatus.value === "connected") {
     getTowerInfo();
-    loadTeams(false);
+    loadTeams(true, true);
   }
 });
 
