@@ -749,9 +749,8 @@ const startTowerClimb = async () => {
       energy = Number(towerEnergy.value || 0);
 
       let rewardRecoveries = 0;
-      let fightsLeft = Math.max(0, energy);
       // eslint-disable-next-line no-unmodified-loop-condition -- 停止按钮会在等待时改这个标记
-      while (!stopFlag && energy > 0 && fightsLeft > 0) {
+      while (!stopFlag && energy > 0) {
         const floorBefore = Number(currentTowerId.value || 0);
 
         try {
@@ -793,7 +792,6 @@ const startTowerClimb = async () => {
           10000,
         );
         climbCount++;
-        fightsLeft -= 1;
         await sleepWhileClimbing(AFTER_FIGHT_MS);
         if (stopFlag) break;
 
@@ -853,14 +851,6 @@ const startTowerClimb = async () => {
           await sleepWhileClimbing(AUTO_PAUSE_MS);
         }
       }
-      if (
-        !stopFlag &&
-        finishedBecause === "energy" &&
-        fightsLeft <= 0 &&
-        energy > 0
-      ) {
-        finishedBecause = "cap";
-      }
     }
     const stoppedByUser = stopFlag;
     if (!stoppedByUser && finishedBecause === "energy") {
@@ -903,9 +893,7 @@ const startTowerClimb = async () => {
           ? `已停止，本次爬塔 ${climbCount} 次`
           : finishedBecause === "cleared"
             ? `已全部通关，本次爬塔 ${climbCount} 次`
-            : finishedBecause === "cap"
-              ? `已按当前体力打完 ${climbCount} 次，停止爬塔`
-              : `小鱼干已用完，本次爬塔 ${climbCount} 次`,
+            : `小鱼干已用完，本次爬塔 ${climbCount} 次`,
       );
     }
   } catch (error) {
