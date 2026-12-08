@@ -50,18 +50,23 @@
     });
   }
 
-  function modules() {
-    if (!window.moduleManager || typeof window.moduleManager.GET_MODULE !== "function") {
-      throw new Error("游戏还没准备好，请先进入游戏");
-    }
-    return window.moduleManager;
-  }
-
   function load(name) {
     if (typeof window.__require !== "function") {
       throw new Error("游戏模块还没就绪");
     }
     return window.__require(name);
+  }
+
+  function modules() {
+    if (window.moduleManager && typeof window.moduleManager.GET_MODULE === "function") {
+      return window.moduleManager;
+    }
+    var exported = load("ModuleManager");
+    if (exported && typeof exported.GET_MODULE === "function") return exported;
+    if (exported && exported.ModuleManager && typeof exported.ModuleManager.GET_MODULE === "function") {
+      return exported.ModuleManager;
+    }
+    throw new Error("游戏还没准备好，请先进入主界面");
   }
 
   function createLauncher() {
@@ -76,10 +81,22 @@
   }
 
   function levelBattle() {
-    var battle = modules().GET_MODULE(6);
-    var options = battle && battle._levelBattle && battle._levelBattle.options;
+    var battle = null;
+    try {
+      var module = modules().GET_MODULE(6);
+      battle = module && module._levelBattle;
+    } catch (error) {
+      battle = null;
+    }
+    if (!battle || !battle.options || !battle.options.battleData) {
+      var factory = load("manager-factory");
+      if (factory && typeof factory.GET_LEVEL_BATTLE === "function") {
+        battle = factory.GET_LEVEL_BATTLE();
+      }
+    }
+    var options = battle && battle.options;
     if (!options || !options.battleData) {
-      throw new Error("游戏未就绪，请稍候再试");
+      throw new Error("主线战斗数据还没准备好，请先进入主界面");
     }
     return options;
   }
