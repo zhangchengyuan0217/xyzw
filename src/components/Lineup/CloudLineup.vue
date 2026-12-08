@@ -215,6 +215,7 @@ import {
   lineupSlots,
   loadCloudLineups,
   presetTeamChoices,
+  saveCloudLineups,
   storageKeyFor,
   SYNC_STEPS,
 } from "@/utils/lineup/cloudLineup.js";
@@ -244,6 +245,7 @@ const editingPetId = ref(null);
 const connecting = ref(false);
 const syncSteps = SYNC_STEPS;
 let refreshTicket = 0;
+let lineupServer = true;
 
 const busy = computed(() => saving.value || syncingId.value !== "");
 const wsStatus = computed(() => {
@@ -323,16 +325,39 @@ const normalizeLineup = (item) => ({
   useTeamId: Number(item.useTeamId || item.teamId || 1),
 });
 
+const showStored = (items) => {
+  lineups.value = items.map(normalizeLineup);
+  const tokenId = tokenStore.selectedToken?.id;
+  if (tokenId) rememberRole(tokenId, roleId.value);
+};
+
+const readStored = () => loadCloudLineups(roleId.value);
+
+const writeStored = (items) => {
+  saveCloudLineups(roleId.value, items);
+  showStored(items);
+};
+
+const useBrowserStore = () => {
+  lineupServer = false;
+  showStored(readStored());
+};
+
 const loadForRole = async (nextRoleId) => {
   roleId.value = nextRoleId ? String(nextRoleId) : "";
   if (!roleId.value) {
     lineups.value = [];
     return;
   }
+  if (!lineupServer) {
+    showStored(readStored());
+    return;
+  }
   try {
     let remote = await listLineups(roleId.value);
+    if (!Array.isArray(remote)) remote = [];
     if (!remote.length) {
-      const local = loadCloudLineups(roleId.value);
+      const local = readStored();
       for (const item of [...local].reverse()) {
         await createLineup({
           ...item,
@@ -341,13 +366,16 @@ const loadForRole = async (nextRoleId) => {
           useTeamId: item.teamId,
         });
       }
-      if (local.length) localStorage.removeItem(storageKeyFor(roleId.value));
       remote = await listLineups(roleId.value);
+      if (!Array.isArray(remote)) remote = [];
+      if (local.length) localStorage.removeItem(storageKeyFor(roleId.value));
     }
-    lineups.value = remote.map(normalizeLineup);
-    const tokenId = tokenStore.selectedToken?.id;
-    if (tokenId) rememberRole(tokenId, roleId.value);
+    showStored(remote);
   } catch (error) {
+    if (error?.code === "LINEUP_API_UNAVAILABLE") {
+      useBrowserStore();
+      return;
+    }
     message.error(error?.message || "本地阵容服务没有响应");
   }
 };
@@ -449,9 +477,25 @@ const confirmSave = async () => {
       teamId: saveTeamId.value,
     });
     lineup.roleId = roleId.value;
-    await createLineup(lineup);
+    if (!lineupServer) {
+      const items = readStored();
+      if (items.length >= 50) {
+        message.error("最多只能新增50个阵容");
+        return;
+      }
+      writeStored([{ ...lineup, id: Date.now() }, ...items]);
+    } else {
+      try {
+        await createLineup(lineup);
+      } catch (error) {
+        if (error?.code !== "LINEUP_API_UNAVAILABLE") throw error;
+        lineupServer = false;
+        const items = readStored();
+        writeStored([{ ...lineup, id: Date.now() }, ...items]);
+      }
+    }
     saveVisible.value = false;
-    await loadForRole(roleId.value);
+    if (lineupServer) await loadForRole(roleId.value);
     message.success("保存成功");
   } catch (error) {
     message.error(error?.message || "保存失败");
@@ -484,7 +528,15 @@ const rename = (lineup) => {
       lineup.teamName = next;
       lineup.name = next;
       try {
-        await updateLineup(lineup.id, { teamName: next });
+        if (!lineupServer) {
+          writeStored(
+            readStored().map((item) =>
+              item.id === lineup.id ? { ...item, teamName: next, name: next } : item,
+            ),
+          );
+        } else {
+          await updateLineup(lineup.id, { teamName: next });
+        }
       } catch (error) {
         lineup.teamName = previous;
         lineup.name = previous;
@@ -503,8 +555,12 @@ const remove = (lineup) => {
     negativeText: "取消",
     onPositiveClick: async () => {
       try {
-        await deleteLineup(lineup.id);
-        lineups.value = lineups.value.filter((item) => item.id !== lineup.id);
+        if (!lineupServer) {
+          writeStored(readStored().filter((item) => item.id !== lineup.id));
+        } else {
+          await deleteLineup(lineup.id);
+          lineups.value = lineups.value.filter((item) => item.id !== lineup.id);
+        }
         message.success("删除成功");
       } catch (error) {
         message.error(error?.message || "删除失败");
@@ -527,7 +583,16 @@ const choosePet = (petId) => {
   lineup.pet = null;
   lineup.petUId = null;
   petVisible.value = false;
-  updateLineup(lineup.id, { petId, pet: null, petUId: null })
+  const persistPet = lineupServer
+    ? updateLineup(lineup.id, { petId, pet: null, petUId: null })
+    : Promise.resolve(
+        writeStored(
+          readStored().map((item) =>
+            item.id === lineup.id ? { ...item, petId, pet: null, petUId: null } : item,
+          ),
+        ),
+      );
+  persistPet
     .then(() => {
       message.success("已改到这份阵容，点同步后才会写进游戏");
     })

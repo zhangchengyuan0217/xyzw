@@ -1,13 +1,40 @@
-async function request(url, options) {
-  const response = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok || (body.code && body.code !== 200)) {
+export function parseLineupBody(text) {
+  let body = null;
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = null;
+    }
+  }
+  const unavailable = () => {
+    const error = new Error("本地阵容服务没有响应");
+    error.code = "LINEUP_API_UNAVAILABLE";
+    return error;
+  };
+  if (!body || typeof body !== "object" || Array.isArray(body) || body.code == null) {
+    throw unavailable();
+  }
+  if (body.code !== 200) {
     throw new Error(body.message || "本地阵容服务没有响应");
   }
+  if (body.data === undefined) throw unavailable();
   return body.data;
+}
+
+async function request(url, options) {
+  let response;
+  try {
+    response = await fetch(url, {
+      headers: { "Content-Type": "application/json" },
+      ...options,
+    });
+  } catch {
+    const error = new Error("本地阵容服务没有响应");
+    error.code = "LINEUP_API_UNAVAILABLE";
+    throw error;
+  }
+  return parseLineupBody(await response.text());
 }
 
 export const listLineups = (roleId) =>
