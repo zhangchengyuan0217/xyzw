@@ -45,7 +45,7 @@
     </div>
 
     <button
-      v-if="showReconnect"
+      v-if="showReconnect && activeTab !== 'lineup'"
       type="button"
       class="reconnect-fab"
       :disabled="isConnecting"

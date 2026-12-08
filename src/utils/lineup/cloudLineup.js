@@ -45,10 +45,33 @@ const teamNode = (preset, teamId) => {
   return root[teamId] || root[String(teamId)] || {};
 };
 
-export const buildCloudLineup = ({ role, preset, name }) => {
-  const useTeamId = Number(
-    preset?.presetTeamInfo?.useTeamId ?? preset?.useTeamId ?? 1,
-  );
+const slotHeroId = (value) => {
+  if (typeof value === "number" || typeof value === "string") return Number(value) || 0;
+  return Number(value?.heroId || value?.id || 0);
+};
+
+export const presetTeamChoices = (preset) => {
+  const root =
+    preset?.presetTeamInfo?.presetTeamInfo || preset?.presetTeamInfo || {};
+  const ids = Object.keys(root)
+    .map((key) => Number(key))
+    .filter((id) => Number.isInteger(id) && id > 0 && id < 20)
+    .sort((a, b) => a - b);
+  const choices = (ids.length ? ids : [1, 2, 3, 4, 5, 6]).map((id) => {
+    const node = root[id] || root[String(id)] || {};
+    return {
+      id,
+      teamName: node.teamName || `阵容${id}`,
+    };
+  });
+  return choices;
+};
+
+export const buildCloudLineup = ({ role, preset, name, teamId }) => {
+  const activeTeamId =
+    Number(preset?.presetTeamInfo?.useTeamId ?? preset?.useTeamId ?? 1) || 1;
+  const useTeamId = Number(teamId || activeTeamId) || 1;
+  const node = teamNode(preset, useTeamId);
   const pearlMap = role?.pearlMap || {};
   const fishByArtifact = {};
   for (const [fishId, book] of Object.entries(role?.artifactBooks || {})) {
@@ -57,11 +80,19 @@ export const buildCloudLineup = ({ role, preset, name }) => {
     }
   }
 
-  const heroes = liveDeployedHeroes(role)
-    .map((deployed) =>
+  let deployed = Object.entries(node.teamInfo || {})
+    .map(([slot, value]) => ({ slot: Number(slot), heroId: slotHeroId(value) }))
+    .filter((hero) => hero.heroId > 0 && hero.slot >= 0 && hero.slot <= 5)
+    .sort((a, b) => a.slot - b.slot);
+  if (!deployed.length && useTeamId === activeTeamId) {
+    deployed = liveDeployedHeroes(role);
+  }
+
+  const heroes = deployed
+    .map((item) =>
       liveHeroRecord({
         role,
-        deployed,
+        deployed: item,
         pearlMap,
         fishByArtifact,
         pearlNames: PearlMap,
@@ -69,18 +100,42 @@ export const buildCloudLineup = ({ role, preset, name }) => {
     )
     .sort((a, b) => a.slot - b.slot);
 
+  const teamInfo = {};
+  for (const item of deployed) {
+    const owned =
+      role?.heroes?.[item.heroId] || role?.heroes?.[String(item.heroId)] || {};
+    teamInfo[item.slot] = {
+      heroId: item.heroId,
+      level: Number(owned.level || 0),
+      order: Number(owned.order || 0),
+      speed: Number(owned.speed || 0),
+      artifactId: Number(owned.artifactId || 0),
+      pearlId: Number(owned.pearlId || 0),
+      trumpId: Number(owned.trumpId || 0),
+      trumpId2: Number(owned.trumpId2 || 0),
+      equipment: owned.equipment || {},
+    };
+  }
+
+  const slotWeapon = Number(node?.weapon?.weaponId || node?.weaponId || 0);
+  const liveWeapon = Number(role?.lordWeaponId || role?.weaponId || 0);
+  const weaponId = slotWeapon || (useTeamId === activeTeamId ? liveWeapon : 0) || null;
+
   return {
-    id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
     name,
+    teamName: name,
     roleId: String(role?.roleId || role?.id || ""),
-    // 保存来源槽。同步时只改这一槽，不改其他槽。
-    teamId: useTeamId || 1,
+    teamId: useTeamId,
+    useTeamId,
     savedAt: Date.now(),
-    // 预设槽上的武器是上次写入时的快照，当前武器在角色身上。
-    weaponId: Number(role?.lordWeaponId || role?.weaponId || 0) || null,
+    weaponId,
     petId: Number(role?.pet?.petId || role?.showPet?.petId || 0) || null,
+    pet: role?.pet?.petUId || role?.pet?.petUid || null,
     petUId: role?.pet?.petUId || role?.pet?.petUid || null,
+    pearlMap,
+    enchantMap: { ...(role?.enchantMap || {}) },
     legionResearch: { ...(role?.legionResearch || {}) },
+    teamInfo,
     heroes,
   };
 };
@@ -99,26 +154,54 @@ export const lineupSlots = (heroes = []) => {
   }));
 };
 
-const createReporter = (onProgress) => {
-  let completed = 0;
-  let total = 6;
-  const publish = (label) => {
-    if (completed + 1 >= total) total = completed + 2;
+export const SYNC_STEPS = [
+  { title: "准备阵容", start: 0, end: 8 },
+  { title: "匹配装备洗练", start: 8, end: 30 },
+  { title: "调整英雄站位", start: 30, end: 40 },
+  { title: "同步英雄等级", start: 40, end: 50 },
+  { title: "装配鱼灵鱼珠", start: 50, end: 60 },
+  { title: "同步装备赐福", start: 60, end: 70 },
+  { title: "同步俱乐部科技", start: 70, end: 95 },
+  { title: "校验并保存", start: 95, end: 100 },
+];
+
+const createReporter = (onProgress, lineup) => {
+  let stepIndex = 0;
+  let fraction = 0;
+  const publish = (detail, status = "running") => {
+    const step = SYNC_STEPS[stepIndex] || SYNC_STEPS[0];
+    const percent =
+      status === "success"
+        ? 100
+        : Math.min(99, Math.floor(step.start + (step.end - step.start) * fraction));
     onProgress?.({
-      label,
-      percent: Math.min(99, Math.round((completed / total) * 100)),
+      status,
+      stepIndex,
+      percent,
+      detail,
+      teamName: lineup?.name || lineup?.teamName || "云端阵容",
+      useTeamId: Number(lineup?.useTeamId || lineup?.teamId || 0),
     });
   };
   return {
+    step(index, detail) {
+      stepIndex = index;
+      fraction = 0.35;
+      publish(detail);
+    },
     async run(label, task) {
       publish(label);
       const result = await task();
-      completed += 1;
+      fraction = Math.min(0.92, fraction + 0.12);
       publish(label);
       return result;
     },
-    done(label) {
-      onProgress?.({ label, percent: 100 });
+    succeed(detail) {
+      stepIndex = SYNC_STEPS.length - 1;
+      publish(detail, "success");
+    },
+    fail(detail) {
+      publish(detail, "error");
     },
   };
 };
@@ -166,7 +249,7 @@ const sendCmdRequired = async (tokenStore, tokenId, cmd, params, label) => {
 const activeTeamIdOf = (preset) =>
   Number(preset?.presetTeamInfo?.useTeamId ?? preset?.useTeamId ?? 0);
 
-// 上下阵只作用于当前正在使用的槽。先切到保存时的槽，改完再切回去。
+// 上下阵只作用于当前正在使用的槽。先切到快照里的那一套，同步完就留在这一套。
 const activateLineupSlot = async (tokenStore, tokenId, lineup) => {
   const preset = await sendCmdRequired(
     tokenStore,
@@ -176,7 +259,7 @@ const activateLineupSlot = async (tokenStore, tokenId, lineup) => {
     "读取阵容",
   );
   const currentTeamId = activeTeamIdOf(preset) || 1;
-  const targetTeamId = Number(lineup.teamId);
+  const targetTeamId = Number(lineup.useTeamId || lineup.teamId);
   if (!Number.isInteger(targetTeamId) || targetTeamId <= 0) {
     throw new Error("这份阵容没有记录阵容槽，已停止同步");
   }
@@ -750,60 +833,77 @@ const syncResearch = async (tokenStore, tokenId, lineup, errors, progress) => {
   }
 };
 
+const targetTeamIdOf = (lineup) => Number(lineup?.useTeamId || lineup?.teamId || 0);
+
 export const applyCloudLineup = async (tokenStore, tokenId, lineup, onProgress) => {
   const errors = [];
-  const progress = createReporter(onProgress);
-  let restoreTeamId = null;
-  let failure = null;
+  const progress = createReporter(onProgress, lineup);
+  const targetTeamId = targetTeamIdOf(lineup);
   try {
-    await progress.run(`切换到第${lineup.teamId || "?"}阵容`, async () => {
-      restoreTeamId = await activateLineupSlot(tokenStore, tokenId, lineup);
-      if (!restoreTeamId) return;
-      const confirmed = await sendCmdRequired(
-        tokenStore,
-        tokenId,
-        "presetteam_getinfo",
-        {},
-        "确认阵容槽",
+    progress.step(0, "正在读取游戏内的当前阵容");
+    await activateLineupSlot(tokenStore, tokenId, lineup);
+    const confirmed = await sendCmdRequired(
+      tokenStore,
+      tokenId,
+      "presetteam_getinfo",
+      {},
+      "确认阵容槽",
+    );
+    const activeTeamId = activeTeamIdOf(confirmed);
+    if (activeTeamId !== targetTeamId) {
+      throw new Error(
+        `当前仍是阵容${activeTeamId || "未知"}，没有切到阵容${targetTeamId}`,
       );
-      const activeTeamId = activeTeamIdOf(confirmed);
-      if (activeTeamId !== Number(lineup.teamId)) {
-        throw new Error(
-          `当前仍是阵容${activeTeamId || "未知"}，没有切到阵容${lineup.teamId}`,
-        );
-      }
-    });
-    await syncWeapon(tokenStore, tokenId, lineup, errors, progress);
-    await syncPet(tokenStore, tokenId, lineup, errors, progress);
-    await syncResearch(tokenStore, tokenId, lineup, errors, progress);
-    await syncCrystals(tokenStore, tokenId, lineup, errors, progress);
-    await syncFormation(tokenStore, tokenId, lineup, errors, progress);
-    await syncLevels(tokenStore, tokenId, lineup, errors, progress);
-    await syncQuench(tokenStore, tokenId, lineup, errors, progress);
-    await syncFishAndPearls(tokenStore, tokenId, lineup, errors, progress);
-  } catch (error) {
-    failure = error;
-  } finally {
-    if (restoreTeamId) {
-      try {
-        await sendCmdRequired(
-          tokenStore,
-          tokenId,
-          "presetteam_saveteam",
-          { teamId: restoreTeamId },
-          `切回阵容${restoreTeamId}`,
-        );
-      } catch (error) {
-        const restoreError = error?.message || `切回阵容${restoreTeamId}失败`;
-        if (failure) {
-          failure = new Error(`${failure.message}；${restoreError}`);
-        } else {
-          errors.push(restoreError);
-        }
-      }
     }
+    progress.step(0, "正在检查并切换宠物");
+    await syncPet(tokenStore, tokenId, lineup, errors, progress);
+    progress.step(0, "正在切换玩具");
+    await syncWeapon(tokenStore, tokenId, lineup, errors, progress);
+
+    progress.step(1, "正在交回水晶，避免随后的换将把洗练再次带走");
+    await syncCrystals(tokenStore, tokenId, lineup, errors, progress);
+    progress.step(1, "正在匹配洗练和装备");
+    await syncQuench(tokenStore, tokenId, lineup, errors, progress);
+
+    progress.step(2, "正在读取当前站位并清理原有阵容");
+    await syncFormation(tokenStore, tokenId, lineup, errors, progress);
+
+    progress.step(3, "正在检查英雄等级，已符合目标的英雄会自动跳过");
+    await syncLevels(tokenStore, tokenId, lineup, errors, progress);
+
+    progress.step(4, "正在装配目标阵容的鱼灵");
+    await syncFishAndPearls(tokenStore, tokenId, lineup, errors, progress);
+
+    const enchantCount = Object.keys(lineup.enchantMap || {}).length;
+    progress.step(
+      5,
+      enchantCount
+        ? "赐福记录在装备上，已随洗练装备一起匹配"
+        : "目标阵容没有赐福配置，自动跳过",
+    );
+
+    progress.step(6, "正在检查俱乐部科技差异");
+    await syncResearch(tokenStore, tokenId, lineup, errors, progress);
+
+    progress.step(7, "正在重新读取数据，校验阵容槽");
+    const verified = await sendCmdRequired(
+      tokenStore,
+      tokenId,
+      "presetteam_getinfo",
+      {},
+      "校验阵容",
+    );
+    if (activeTeamIdOf(verified) !== targetTeamId) {
+      throw new Error(`校验未通过，当前不是第${targetTeamId}套阵容`);
+    }
+    if (errors.length) {
+      progress.fail(`检测到以下数据未同步成功：${errors.slice(0, 3).join("；")}`);
+      return errors;
+    }
+    progress.succeed("全部步骤已完成，阵容校验通过");
+    return errors;
+  } catch (error) {
+    progress.fail(error?.message || "阵容同步未完全成功");
+    throw error;
   }
-  if (failure) throw failure;
-  progress.done(errors.length ? "同步结束，有部分步骤失败" : "同步完成");
-  return errors;
 };

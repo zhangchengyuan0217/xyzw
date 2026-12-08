@@ -2,6 +2,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig } from "vite";
+import { lineupApiPlugin } from "./scripts/lineupApiPlugin.js";
+// Local lineup snapshots are stored by the dev server in data/cloud-lineups.json.
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -100,6 +102,7 @@ export default defineConfig(async ({ command }) => {
   });
 
   const plugins = [
+    lineupApiPlugin(),
     routerPlugin && { ...routerPlugin, enforce: "pre" },
     vue(),
     vueDevToolsPlugin,

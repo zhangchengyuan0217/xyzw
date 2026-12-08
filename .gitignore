@@ -46,6 +46,7 @@ pids
 
 # 用户敏感数据（token 凭证、bin 文件）- 不要上传到 git
 xyzw_data/
+data/cloud-lineups.json
 
 # 敏感凭据二进制文件
 *.bin
