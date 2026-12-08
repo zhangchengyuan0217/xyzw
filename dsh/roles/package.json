@@ -1,0 +1,12 @@
+{
+  "name": "@local/dsh-xyzw-roles",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "XYZW Token Manager 五角色研发工作流：需求分析 → 技术设计 → 开发 → 评审 → 测试",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
