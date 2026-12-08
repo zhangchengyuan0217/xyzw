@@ -7,10 +7,22 @@
         </svg>
       </button>
       <h2>云端阵容</h2>
+      <button
+        type="button"
+        class="conn"
+        :class="connState"
+        :disabled="connState === 'connected' || connState === 'connecting'"
+        @click="connectNow"
+      >
+        {{ connLabel }}
+      </button>
+      <button type="button" class="add-lineup" :disabled="busy" @click="openSave">
+        新增阵容
+      </button>
     </header>
 
     <div v-if="lineups.length === 0" class="empty">
-      还没有阵容。连接账号后点右下角加号，选择一套阵容并保存。
+      还没有阵容。连接后点右上角「新增阵容」，选择一套阵容并保存。
     </div>
 
     <article v-for="(lineup, index) in lineups" :key="lineup.id" class="lineup-card">
@@ -83,10 +95,6 @@
         </button>
       </div>
     </article>
-
-    <button class="add-lineup" type="button" aria-label="新增阵容" :disabled="busy" @click="openSave">
-      +
-    </button>
 
     <div v-if="saveVisible" class="sheet-mask" @click="saveVisible = false">
       <section class="save-sheet" @click.stop>
@@ -233,9 +241,30 @@ const roleSnapshot = ref(null);
 const petVisible = ref(false);
 const editingLineupId = ref("");
 const editingPetId = ref(null);
+const connecting = ref(false);
 const syncSteps = SYNC_STEPS;
+let refreshTicket = 0;
 
 const busy = computed(() => saving.value || syncingId.value !== "");
+const wsStatus = computed(() => {
+  const token = tokenStore.selectedToken;
+  if (!token) return "disconnected";
+  return tokenStore.getWebSocketStatus(token.id) || "disconnected";
+});
+const connState = computed(() => {
+  if (!tokenStore.selectedToken) return "disconnected";
+  if (connecting.value || wsStatus.value === "connecting") return "connecting";
+  if (wsStatus.value === "connected") return "connected";
+  if (wsStatus.value === "error") return "error";
+  return "disconnected";
+});
+const connLabel = computed(() => {
+  if (!tokenStore.selectedToken) return "未选择账号";
+  if (connState.value === "connecting") return "正在连接";
+  if (connState.value === "connected") return "已连接";
+  if (connState.value === "error") return "连接失败";
+  return "点击连接";
+});
 const doneSteps = computed(() => {
   if (!progress.value) return 0;
   if (progress.value.status === "success") return syncSteps.length;
@@ -565,21 +594,50 @@ const retrySync = () => {
   if (retryLineup.value) runSync(retryLineup.value);
 };
 
-onMounted(async () => {
+const refreshFromGame = async () => {
   const token = tokenStore.selectedToken;
-  if (!token) return;
-  const cachedRoleId = tokenStore.gameData?.roleInfo?.role?.roleId
-    || tokenStore.gameData?.roleInfo?.roleId
-    || localStorage.getItem(roleMemoryKey(token.id));
-  if (cachedRoleId) loadForRole(cachedRoleId);
-  if (tokenStore.getWebSocketStatus(token.id) !== "connected") return;
+  if (!token || tokenStore.getWebSocketStatus(token.id) !== "connected") return;
+  const ticket = ++refreshTicket;
   try {
     const { role } = await readCurrent(token.id);
-    loadForRole(role.roleId || role.id || cachedRoleId || token.id);
-  } catch {
-    if (!roleId.value) loadForRole(token.id);
+    if (ticket !== refreshTicket) return;
+    await loadForRole(String(role.roleId || role.id || token.id));
+  } catch (error) {
+    if (ticket !== refreshTicket) return;
+    const remembered = localStorage.getItem(roleMemoryKey(token.id));
+    if (remembered) await loadForRole(remembered);
+    else message.error(`读取阵容失败：${error?.message || "未知错误"}`);
   }
-});
+};
+
+const connectNow = async () => {
+  const token = tokenStore.selectedToken;
+  if (!token) {
+    message.warning("请先选择Token");
+    return;
+  }
+  if (connecting.value || tokenStore.getWebSocketStatus(token.id) === "connected") return;
+  connecting.value = true;
+  try {
+    const ready = await tokenStore.ensureSocket(token.id);
+    if (!ready) message.error("连接失败，请稍后再试");
+  } finally {
+    connecting.value = false;
+  }
+};
+
+const prepareToken = () => {
+  lineups.value = [];
+  roleId.value = "";
+  const token = tokenStore.selectedToken;
+  if (!token) return;
+  const remembered = localStorage.getItem(roleMemoryKey(token.id));
+  if (remembered) loadForRole(remembered);
+  if (tokenStore.getWebSocketStatus(token.id) === "connected") refreshFromGame();
+  else connectNow();
+};
+
+onMounted(prepareToken);
 
 watch(saveTeamId, (teamId) => {
   if (!saveVisible.value) return;
@@ -587,23 +645,14 @@ watch(saveTeamId, (teamId) => {
   if (current?.teamName) saveName.value = current.teamName;
 });
 
-watch(
-  () => tokenStore.selectedToken?.id,
-  () => {
-    lineups.value = [];
-    roleId.value = "";
-    const token = tokenStore.selectedToken;
-    if (!token) return;
-    if (tokenStore.getWebSocketStatus(token.id) === "connected") {
-      readCurrent(token.id)
-        .then(({ role }) => loadForRole(role.roleId || role.id || token.id))
-        .catch(() => loadForRole(token.id));
-      return;
-    }
-    const remembered = localStorage.getItem(roleMemoryKey(token.id));
-    if (remembered) loadForRole(remembered);
-  },
-);
+watch(() => tokenStore.selectedToken?.id, (tokenId, previousId) => {
+  if (tokenId === previousId) return;
+  prepareToken();
+});
+
+watch(wsStatus, (status, previous) => {
+  if (status === "connected" && previous !== "connected") refreshFromGame();
+});
 </script>
 
 <style scoped lang="scss">
@@ -618,27 +667,55 @@ watch(
 }
 
 .page-bar {
-  position: relative;
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 8px;
   min-height: 52px;
   margin-bottom: 16px;
-  padding: 8px 12px;
+  padding: 8px;
   border: 1px solid var(--border-light);
   border-radius: 18px;
   background: var(--bg-primary);
 
   h2 {
+    flex: 1;
+    min-width: 0;
     margin: 0;
-    font-size: 18px;
+    overflow: hidden;
+    font-size: 16px;
     font-weight: 800;
+    text-align: center;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}
+
+.conn {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(208, 48, 80, 0.12);
+  color: var(--error-color);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+
+  &.connected {
+    background: rgba(24, 160, 88, 0.16);
+    color: var(--success-color);
+    cursor: default;
+  }
+
+  &.connecting {
+    background: rgba(245, 166, 35, 0.16);
+    color: var(--warning-color);
+    cursor: default;
   }
 }
 
 .back {
-  position: absolute;
-  left: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -990,19 +1067,21 @@ watch(
 }
 
 .add-lineup {
-  position: fixed;
-  right: 18px;
-  bottom: calc(78px + env(safe-area-inset-bottom));
-  z-index: 20;
-  width: 45px;
-  height: 45px;
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 50%;
+  border-radius: 10px;
   background: var(--primary-color);
   color: #fff;
-  font-size: 28px;
-  line-height: 1;
+  font-size: 13px;
+  font-weight: 700;
   cursor: pointer;
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
 }
 
 .sheet-mask {
