@@ -607,10 +607,10 @@
   }
 
   function cloneDoorSide(side, Team, Attr) {
-    var copy = Object.assign({}, side);
+    var copy = Object.assign(Object.create(Object.getPrototypeOf(side)), side);
     var team = new Team();
     side.team.forEach(function (member, slot) {
-      var next = Object.assign({}, member);
+      var next = Object.assign(Object.create(Object.getPrototypeOf(member)), member);
       next.attribute = new Attr();
       if (member.attribute && member.attribute.forEach) {
         member.attribute.forEach(function (value, key) {
@@ -751,7 +751,7 @@
       version: snapshot.version,
       maxRound: snapshot.maxRound,
       randomSeed: snapshot.randomSeed,
-      leftTeam: reviveSide(snapshot.leftTeam, ctx.Team, ctx.Attr, ctx.probe.leftTeam),
+      leftTeam: ctx.leftTeam,
       rightTeam: reviveSide(snapshot.rightTeam, ctx.Team, ctx.Attr, ctx.probe.rightTeam),
       options: options,
       outputCode: snapshot.outputCode || "",

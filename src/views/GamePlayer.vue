@@ -188,7 +188,7 @@ import {
 } from "@/utils/battleSim";
 
 const router = useRouter();
-const gameSrc = `${import.meta.env.BASE_URL}game/index.html?v=17`;
+const gameSrc = `${import.meta.env.BASE_URL}game/index.html?v=18`;
 const gameFrame = ref(null);
 const gameReady = ref(false);
 let readyPoll = 0;

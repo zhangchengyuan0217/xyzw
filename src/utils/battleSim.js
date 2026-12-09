@@ -22,7 +22,7 @@ export function injectBattleSim(frameWindow, onReady) {
 
   const script = documentRef.createElement("script");
   script.id = "battle-sim-script";
-  script.src = `${import.meta.env.BASE_URL}game/battle-sim.js?v=17`;
+  script.src = `${import.meta.env.BASE_URL}game/battle-sim.js?v=18`;
   script.charset = "utf-8";
   script.onload = () => onReady?.();
   documentRef.head.appendChild(script);
