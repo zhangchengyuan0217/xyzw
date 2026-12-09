@@ -223,6 +223,7 @@ const simRows = computed(() => {
   }
   if (simKind.value === "door") {
     return [
+      { label: "当前角色", value: stats.level },
       { label: "已模拟", value: stats.done },
       { label: "通过次数", value: stats.wins },
     ];
