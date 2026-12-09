@@ -133,7 +133,7 @@
             <button class="sim-start" type="button" :disabled="simRunning" @click="startSim">
               {{ simRunning ? "计算中" : "开始计算" }}
             </button>
-            <button class="sim-replay" type="button" :disabled="simRunning" @click="replaySim">
+            <button v-if="simKind === 'door'" class="sim-replay" type="button" :disabled="simRunning" @click="replaySim">
               战斗回放
             </button>
           </div>
