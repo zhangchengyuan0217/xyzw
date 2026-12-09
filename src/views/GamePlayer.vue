@@ -188,7 +188,7 @@ import {
 } from "@/utils/battleSim";
 
 const router = useRouter();
-const gameSrc = `${import.meta.env.BASE_URL}game/index.html?v=16`;
+const gameSrc = `${import.meta.env.BASE_URL}game/index.html?v=17`;
 const gameFrame = ref(null);
 const gameReady = ref(false);
 let readyPoll = 0;
@@ -367,7 +367,6 @@ function replaySim() {
   simTip.value = "";
   simReplay.value = true;
   simRunning.value = true;
-  simOpen.value = false;
   postBattleSim(gameFrame.value?.contentWindow, {
     act: "replay",
     kind: simKind.value,
@@ -430,6 +429,7 @@ function handleFrameMessage(event) {
     const { type, data } = event.data;
     if (type === "GAME_READY") gameReady.value = true;
     if (type === "READY" && simOpen.value) requestSimInfo(event.source);
+    if (type === "SCENE" && data?.open) simOpen.value = false;
     if (type === "RUNNING") {
       simRunning.value = !!data?.running;
       if (!data?.running && simReplay.value) {

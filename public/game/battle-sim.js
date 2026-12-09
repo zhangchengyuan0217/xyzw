@@ -765,6 +765,11 @@
     return battle;
   }
 
+  function tuckBinTool() {
+    var panel = document.getElementById("binTool");
+    if (panel && !panel.classList.contains("minimized")) panel.classList.add("minimized");
+  }
+
   function closeDoorScene() {
     try {
       var ui = load("UIManager");
@@ -787,6 +792,7 @@
     var input = rob.battleData.createDoorInput(battleData, null);
     if (!input) throw new Error("战前试炼场景没有准备好");
     input.battleResult = null;
+    tuckBinTool();
     return new Promise(function (resolve, reject) {
       var settled = false;
       function settle(value) {
@@ -807,12 +813,25 @@
           },
         );
       };
+      var shown;
       try {
-        UI.SHOW_BATTLE_UI(input);
+        shown = UI.SHOW_BATTLE_UI(input);
       } catch (error) {
+        settled = true;
         reject(error);
         return;
       }
+      Promise.resolve(shown).then(
+        function () {
+          tuckBinTool();
+          post("SCENE", { open: true });
+        },
+        function (error) {
+          if (settled) return;
+          settled = true;
+          reject(error);
+        },
+      );
       function watch() {
         if (settled) return;
         if (!running) {
