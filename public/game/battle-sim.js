@@ -175,6 +175,80 @@
     return settle(battle);
   }
 
+  function createVisibleLauncher() {
+    var exported = load("../../battle/launcher/launcher-client");
+    var Ctor = exported && exported.ClientBattleLauncher;
+    if (typeof Ctor !== "function") throw new Error("找不到战斗画面模块");
+    var launcher = new Ctor();
+    launcher.initialize();
+    return launcher;
+  }
+
+  function playVisible(battleData) {
+    var launcher = createVisibleLauncher();
+    var battle = launcher.createBattleById({
+      battleData: battleData,
+      timeScale: 1.5,
+    });
+    return new Promise(function (resolve) {
+      var result = null;
+      var endedAt = 0;
+      var startedAt = performance.now();
+      var lastTick = battle.tickTime || 0;
+      var stuckSince = performance.now();
+      function finish() {
+        try {
+          if (!battle.isQuitted) battle.endBattle();
+        } catch (error) {
+          /* 画面已经关掉时忽略。 */
+        }
+        resolve(result);
+      }
+      if (battle.BattleResult && battle.BattleResult.add) {
+        battle.BattleResult.add(function (value) {
+          result = value;
+        });
+      }
+      if (battle.BattleEndSignal && battle.BattleEndSignal.add) {
+        battle.BattleEndSignal.add(function () {
+          if (!endedAt) endedAt = performance.now();
+        });
+      }
+      battle.startBattle();
+      function frame() {
+        if (!running) {
+          finish();
+          return;
+        }
+        try {
+          launcher.update(Date.now());
+        } catch (error) {
+          finish();
+          return;
+        }
+        var tick = battle.tickTime || 0;
+        if (tick !== lastTick) {
+          lastTick = tick;
+          stuckSince = performance.now();
+        } else if (performance.now() - stuckSince > 8000) {
+          finish();
+          return;
+        }
+        if ((result || battle.isQuitted || battle._shutdown) && !endedAt) endedAt = performance.now();
+        if (endedAt && performance.now() - endedAt > 1200) {
+          finish();
+          return;
+        }
+        if (performance.now() - startedAt > 90000) {
+          finish();
+          return;
+        }
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    });
+  }
+
   function rate(wins, done) {
     return ((wins / done) * 100).toFixed(2) + "%";
   }
@@ -486,25 +560,35 @@
     return map;
   }
 
-  function reviveMember(raw, Attr) {
-    var member = Object.assign({}, raw);
+  function reviveMember(raw, Attr, sample) {
+    var member = sample ? Object.assign(Object.create(Object.getPrototypeOf(sample)), raw) : Object.assign({}, raw);
     member.attribute = reviveEntries(raw.attribute && raw.attribute.__map, Attr);
     member.enchantMap = reviveEntries(raw.enchantMap && raw.enchantMap.__map, Attr);
     member.skill = (raw.skill || []).slice();
     return member;
   }
 
-  function reviveTeam(node, Team, Attr) {
+  function reviveTeam(node, Team, Attr, sample) {
     var team = new Team();
     ((node && node.__map) || []).forEach(function (pair) {
-      team.set(pair[0], reviveMember(pair[1], Attr));
+      team.set(pair[0], reviveMember(pair[1], Attr, sample));
     });
     return team;
   }
 
-  function reviveSide(raw, Team, Attr) {
-    var side = Object.assign({}, raw);
-    side.team = reviveTeam(raw.team, Team, Attr);
+  function firstMember(side) {
+    var found = null;
+    if (side && side.team && side.team.forEach) {
+      side.team.forEach(function (member) {
+        if (!found && member) found = member;
+      });
+    }
+    return found;
+  }
+
+  function reviveSide(raw, Team, Attr, sampleSide) {
+    var side = sampleSide ? Object.assign(Object.create(Object.getPrototypeOf(sampleSide)), raw) : Object.assign({}, raw);
+    side.team = reviveTeam(raw.team, Team, Attr, firstMember(sampleSide));
     side.teamInfo = reviveEntries(raw.teamInfo && raw.teamInfo.__map, Attr);
     side.attributeBonus = reviveEntries(raw.attributeBonus && raw.attributeBonus.__map, Attr);
     side.options = reviveEntries(raw.options && raw.options.__map, Attr);
@@ -621,51 +705,166 @@
     };
   }
 
-  async function runDoor() {
-    var snapshot;
-    try {
-      snapshot = await loadDoorSnapshot();
-    } catch (error) {
-      tip("没有读到战前试炼回包");
-      return;
-    }
+  async function doorContext() {
+    var snapshot = await loadDoorSnapshot();
     var probe = levelBattle().battleData;
     var Team = probe.leftTeam.team.constructor;
     var Attr = null;
     probe.leftTeam.team.forEach(function (member) {
       if (!Attr && member.attribute) Attr = member.attribute.constructor;
     });
-    if (!Attr) {
-      tip("当前阵容还没准备好");
-      return;
-    }
+    if (!Attr) throw new Error("当前阵容还没准备好");
     var leftTeam = currentDoorLeft(probe, Team, Attr);
-    if (!leftTeam) {
-      tip("当前阵容还没准备好");
-      return;
-    }
+    if (!leftTeam) throw new Error("当前阵容还没准备好");
     var rob = modules().GET_MODULE(10157);
     var resultSample = rob && rob.robData && rob.robData.doorResp && rob.robData.doorResp.battleData
       ? rob.robData.doorResp.battleData.result
       : null;
     var memoMode = snapshot.result && snapshot.result.memoMode != null ? snapshot.result.memoMode : 1;
+    return {
+      snapshot: snapshot,
+      probe: probe,
+      Team: Team,
+      Attr: Attr,
+      leftTeam: leftTeam,
+      resultSample: resultSample,
+      memoMode: memoMode,
+    };
+  }
+
+  function oneDoorBattle(ctx, seed) {
+    var battle = buildDoorBattle(ctx.snapshot, ctx.probe, ctx.Attr, ctx.Team, ctx.leftTeam);
+    battle.id = Date.now() + seed;
+    battle.randomSeed = seed;
+    battle.result = doorResultStub(ctx.resultSample);
+    battle.result.memoMode = ctx.memoMode;
+    return battle;
+  }
+
+  function officialDoorBattle(ctx) {
+    var snapshot = ctx.snapshot;
+    var options = new ctx.probe.options.constructor();
+    options.set("RobDoor", true);
+    var battle = {
+      id: Date.now(),
+      mode: snapshot.mode,
+      version: snapshot.version,
+      maxRound: snapshot.maxRound,
+      randomSeed: snapshot.randomSeed,
+      leftTeam: reviveSide(snapshot.leftTeam, ctx.Team, ctx.Attr, ctx.probe.leftTeam),
+      rightTeam: reviveSide(snapshot.rightTeam, ctx.Team, ctx.Attr, ctx.probe.rightTeam),
+      options: options,
+      outputCode: snapshot.outputCode || "",
+      fightTime: snapshot.fightTime || 0,
+      statistic: [],
+      leftTeams: [],
+      rightTeams: [],
+      result: doorResultStub(ctx.resultSample),
+    };
+    battle.result.memoMode = ctx.memoMode;
+    return battle;
+  }
+
+  function closeDoorScene() {
+    try {
+      var ui = load("UIManager");
+      var Panel = load("RobBattleTeamPanel").RobBattleTeamPanel;
+      var proxy = ui.GET_PROXY(Panel);
+      if (!proxy || !proxy.isShow) return;
+      if (typeof proxy._onShut === "function") proxy._onShut();
+      else if (typeof proxy.close === "function") proxy.close();
+    } catch (error) {
+      /* 界面已经关掉时忽略。 */
+    }
+  }
+
+  function playOfficial(battleData) {
+    var UI = load("BattleUIManager");
+    var rob = modules().GET_MODULE(10157);
+    if (!UI || typeof UI.SHOW_BATTLE_UI !== "function" || !rob || !rob.battleData || typeof rob.battleData.createDoorInput !== "function") {
+      throw new Error("找不到战前试炼战斗界面");
+    }
+    var input = rob.battleData.createDoorInput(battleData, null);
+    if (!input) throw new Error("战前试炼场景没有准备好");
+    input.battleResult = null;
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      function settle(value) {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      }
+      var originalEnd = input.battleEnd;
+      input.battleEnd = function () {
+        var result = arguments[1] || (arguments[0] && arguments[0].battleResult);
+        var done = typeof originalEnd === "function" ? originalEnd.apply(this, arguments) : null;
+        Promise.resolve(done).then(
+          function () {
+            settle(result);
+          },
+          function () {
+            settle(result);
+          },
+        );
+      };
+      try {
+        UI.SHOW_BATTLE_UI(input);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      function watch() {
+        if (settled) return;
+        if (!running) {
+          closeDoorScene();
+          settle(null);
+          return;
+        }
+        requestAnimationFrame(watch);
+      }
+      requestAnimationFrame(watch);
+    });
+  }
+
+  async function replayDoor() {
+    var ctx;
+    try {
+      ctx = await doorContext();
+    } catch (error) {
+      tip(error && error.message ? error.message : "当前阵容还没准备好");
+      return;
+    }
+    var result = await playOfficial(officialDoorBattle(ctx));
+    var won = !!(result && result.isWin);
+    report({
+      kind: "door",
+      done: 1,
+      wins: won ? 1 : 0,
+      level: (ctx.leftTeam.name || "-") + (ctx.leftTeam.roleId ? " #" + ctx.leftTeam.roleId : ""),
+    });
+    tip(won ? "这一次回放通过了" : "这一次回放没有通过");
+  }
+
+  async function runDoor() {
+    var ctx;
+    try {
+      ctx = await doorContext();
+    } catch (error) {
+      tip(error && error.message ? error.message : "当前阵容还没准备好");
+      return;
+    }
     var wins = [];
     var total = simCount();
     if (!(total > 0)) total = 10;
     if (total > 10000) total = 10000;
     for (var i = 1; i <= total && running; i += 1) {
-      var battle = buildDoorBattle(snapshot, probe, Attr, Team, leftTeam);
-      battle.id = i;
-      battle.randomSeed = i;
-      battle.result = doorResultStub(resultSample);
-      battle.result.memoMode = memoMode;
-      var result = await fightData(battle);
+      var result = await fightData(oneDoorBattle(ctx, i));
       if (result && result.isWin) wins.push(i);
       report({
         kind: "door",
         done: i,
         wins: wins.length,
-        level: (leftTeam.name || "-") + (leftTeam.roleId ? " #" + leftTeam.roleId : ""),
+        level: (ctx.leftTeam.name || "-") + (ctx.leftTeam.roleId ? " #" + ctx.leftTeam.roleId : ""),
       });
       await wait(5);
     }
@@ -747,12 +946,18 @@
     return { kind: kind };
   }
 
-  function start(kind, level) {
+  function start(kind, level, replay) {
     if (running) return;
-    var run = runners[kind];
-    if (!run) return;
+    var run = replay ? (kind === "door" ? replayDoor : null) : runners[kind];
+    if (!run) {
+      if (replay) {
+        tip("战斗回放目前只支持战前试炼");
+        post("RUNNING", { running: false, kind: kind, replay: true });
+      }
+      return;
+    }
     running = true;
-    post("RUNNING", { running: true, kind: kind });
+    post("RUNNING", { running: true, kind: kind, replay: !!replay });
     Promise.resolve()
       .then(function () {
         return run(level);
@@ -777,7 +982,11 @@
         return;
       }
       if (data.act === "start") {
-        start(data.kind, parseInt(data.level, 10) || 0);
+        start(data.kind, parseInt(data.level, 10) || 0, false);
+        return;
+      }
+      if (data.act === "replay") {
+        start(data.kind, parseInt(data.level, 10) || 0, true);
         return;
       }
       if (data.act === "stop") {

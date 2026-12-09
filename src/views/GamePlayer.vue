@@ -77,6 +77,8 @@
       />
     </div>
 
+    <button v-if="simReplay" class="replay-stop" type="button" @click="stopSim">关闭回放</button>
+
     <div v-if="simOpen" class="sim-mask" @click="closeSim">
       <section class="sim-sheet" role="dialog" aria-modal="true" aria-label="模拟工具" @click.stop>
         <header class="sim-head">
@@ -127,10 +129,15 @@
           </label>
 
           <h3>{{ sectionTitle }}</h3>
-          <button class="sim-start" type="button" :disabled="simRunning" @click="startSim">
-            {{ simRunning ? "计算中" : "开始计算" }}
-          </button>
-          <button v-if="simRunning" class="sim-stop" type="button" @click="stopSim">
+          <div class="sim-actions">
+            <button class="sim-start" type="button" :disabled="simRunning" @click="startSim">
+              {{ simRunning ? "计算中" : "开始计算" }}
+            </button>
+            <button class="sim-replay" type="button" :disabled="simRunning" @click="replaySim">
+              战斗回放
+            </button>
+          </div>
+          <button v-if="simRunning && !simReplay" class="sim-stop" type="button" @click="stopSim">
             停止
           </button>
 
@@ -181,7 +188,7 @@ import {
 } from "@/utils/battleSim";
 
 const router = useRouter();
-const gameSrc = `${import.meta.env.BASE_URL}game/index.html?v=10`;
+const gameSrc = `${import.meta.env.BASE_URL}game/index.html?v=16`;
 const gameFrame = ref(null);
 const gameReady = ref(false);
 let readyPoll = 0;
@@ -200,6 +207,7 @@ const simKinds = [
 ];
 const simOpen = ref(false);
 const simRunning = ref(false);
+const simReplay = ref(false);
 const simKind = ref("push");
 const simCount = ref(100);
 const simLevel = ref(0);
@@ -345,10 +353,23 @@ function selectSimKind(kind) {
 
 function startSim() {
   simTip.value = "";
+  simReplay.value = false;
   simRunning.value = true;
   sendSimCount();
   postBattleSim(gameFrame.value?.contentWindow, {
     act: "start",
+    kind: simKind.value,
+    level: simLevel.value,
+  });
+}
+
+function replaySim() {
+  simTip.value = "";
+  simReplay.value = true;
+  simRunning.value = true;
+  simOpen.value = false;
+  postBattleSim(gameFrame.value?.contentWindow, {
+    act: "replay",
     kind: simKind.value,
     level: simLevel.value,
   });
@@ -409,7 +430,13 @@ function handleFrameMessage(event) {
     const { type, data } = event.data;
     if (type === "GAME_READY") gameReady.value = true;
     if (type === "READY" && simOpen.value) requestSimInfo(event.source);
-    if (type === "RUNNING") simRunning.value = !!data?.running;
+    if (type === "RUNNING") {
+      simRunning.value = !!data?.running;
+      if (!data?.running && simReplay.value) {
+        simReplay.value = false;
+        simOpen.value = true;
+      }
+    }
     if (type === "PROGRESS") applySimProgress(data || {});
     if (type === "INFO") applySimInfo(data || {});
     if (type === "TIP") simTip.value = typeof data === "string" ? data : "";
@@ -656,9 +683,14 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
+.sim-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .sim-start,
+.sim-replay,
 .sim-stop {
-  width: 100%;
   border: 0;
   border-radius: 8px;
   padding: 10px 16px;
@@ -667,14 +699,44 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
+.sim-actions .sim-start,
+.sim-actions .sim-replay {
+  flex: 1;
+}
+
+.sim-stop {
+  width: 100%;
+}
+
 .sim-start {
   background: #ffb357;
   color: #2a1b0a;
 }
 
-.sim-start:disabled {
+.sim-replay {
+  background: rgba(20, 31, 50, 0.94);
+  color: #f7f9ff;
+}
+
+.sim-start:disabled,
+.sim-replay:disabled {
   opacity: 0.7;
   cursor: default;
+}
+
+.replay-stop {
+  position: fixed;
+  top: 64px;
+  right: 16px;
+  z-index: 280;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(9, 17, 31, 0.92);
+  color: #f7f9ff;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .sim-stop {
