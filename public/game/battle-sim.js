@@ -552,20 +552,53 @@
     return copy;
   }
 
+  function doorHeroRecord(id) {
+    try {
+      var heroes = modules().GET_MODULE(1001).heroesByServer;
+      var found = null;
+      if (heroes && heroes.forEach) {
+        heroes.forEach(function (hero) {
+          if (found || !hero) return;
+          var heroId = hero.heroId != null ? hero.heroId : hero.id;
+          if (Number(heroId) === Number(id)) found = hero;
+        });
+      }
+      if (!found) return null;
+      return {
+        power: Math.floor(Number(found.power) || 0),
+        red: typeof found.getQuenchNumByColor === "function" ? found.getQuenchNumByColor(6) || 0 : 0,
+      };
+    } catch (error) {
+      return null;
+    }
+  }
+
   function currentDoorLeft(probe, Team, Attr) {
     var live = probe.leftTeam;
     if (!live || !live.team || typeof live.team.forEach !== "function") return null;
     var side = cloneDoorSide(live, Team, Attr);
-    var labels = [];
+    var count = 0;
     side.team.forEach(function (member) {
       if (!member || !member.id) return;
-      labels.push(member.id + " 攻" + Math.floor(Number(member.attack) || 0));
+      var record = doorHeroRecord(member.id);
+      member.speed = 0;
+      member.curEnergy = -1;
+      member.curHp = member.hp;
+      member.attribute = new Attr();
+      member.enchantMap = new Attr();
+      if (record) {
+        if (!member.power) member.power = record.power;
+        member.redQuenchCnt = record.red;
+      }
+      count += 1;
     });
-    if (!labels.length) return null;
+    if (!count) return null;
+    side.attributeBonus = new Attr();
+    side.teamInfo = new Attr();
+    side.options = new Attr();
     var role = window.ROLE || {};
     side.name = role.name || live.name || "";
     side.roleId = role.roleId || role.id || live.roleId || 0;
-    side.lineupLabel = labels.join(" / ");
     return side;
   }
 
@@ -633,7 +666,6 @@
         done: i,
         wins: wins.length,
         level: (leftTeam.name || "-") + (leftTeam.roleId ? " #" + leftTeam.roleId : ""),
-        lineup: leftTeam.lineupLabel || "-",
       });
       await wait(5);
     }
