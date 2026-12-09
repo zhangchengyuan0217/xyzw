@@ -26,7 +26,7 @@
 
   function simCount() {
     var count = parseInt(window.SIM_COUNT, 10);
-    return count > 0 ? Math.min(count, 9999) : 100;
+    return count > 0 ? Math.min(count, 10000) : 100;
   }
 
   function read(value, key) {
@@ -567,7 +567,7 @@
     var wins = [];
     var total = simCount();
     if (!(total > 0)) total = 10;
-    if (total >= 100) total = 99;
+    if (total > 10000) total = 10000;
     for (var i = 1; i <= total && running; i += 1) {
       var battle = buildDoorBattle(snapshot, probe, Attr, Team);
       battle.randomSeed = i;
@@ -686,7 +686,7 @@
     try {
       if (data.act === "setCount") {
         var count = parseInt(data.value, 10);
-        window.SIM_COUNT = count > 0 ? Math.min(count, 9999) : undefined;
+        window.SIM_COUNT = count > 0 ? Math.min(count, 10000) : undefined;
         return;
       }
       if (data.act === "start") {

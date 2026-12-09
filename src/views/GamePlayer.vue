@@ -111,7 +111,7 @@
               v-model.number="simCount"
               type="number"
               min="1"
-              :max="simKind === 'door' ? 99 : 9999"
+              :max="simKind === 'door' ? 10000 : 9999"
               :disabled="simRunning"
               @change="sendSimCount"
             />
@@ -277,7 +277,7 @@ function sendBoard(targetWindow = gameFrame.value?.contentWindow) {
 
 function clampDoorCount() {
   const count = Math.floor(Number(simCount.value));
-  simCount.value = count > 0 && count < 100 ? count : 10;
+  simCount.value = count > 0 && count <= 10000 ? count : 10;
 }
 
 function sendSimCount(targetWindow = gameFrame.value?.contentWindow) {
@@ -337,7 +337,7 @@ function selectSimKind(kind) {
   simKind.value = kind;
   simTip.value = "";
   simStats.value = emptyStats();
-  if (kind === "door" && !(simCount.value > 0 && simCount.value < 100)) simCount.value = 10;
+  if (kind === "door" && !(simCount.value > 0 && simCount.value <= 10000)) simCount.value = 10;
   sendSimCount();
   requestSimInfo();
 }
