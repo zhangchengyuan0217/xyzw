@@ -135,7 +135,7 @@
           </button>
 
           <div class="sim-rows">
-            <div v-for="row in simRows" :key="row.label" class="sim-row">
+            <div v-for="row in simRows" :key="row.label" class="sim-row" :class="{ 'is-wrap': row.wrap }">
               <span>{{ row.label }}</span>
               <strong>{{ row.value }}</strong>
             </div>
@@ -181,7 +181,7 @@ import {
 } from "@/utils/battleSim";
 
 const router = useRouter();
-const gameSrc = `${import.meta.env.BASE_URL}game/index.html`;
+const gameSrc = `${import.meta.env.BASE_URL}game/index.html?v=8`;
 const gameFrame = ref(null);
 const gameReady = ref(false);
 let readyPoll = 0;
@@ -224,6 +224,7 @@ const simRows = computed(() => {
   if (simKind.value === "door") {
     return [
       { label: "当前角色", value: stats.level },
+      { label: "上场武将", value: stats.lineup, wrap: true },
       { label: "已模拟", value: stats.done },
       { label: "通过次数", value: stats.wins },
     ];
@@ -253,6 +254,7 @@ function emptyStats() {
     wins: "-",
     rate: "-",
     level: "-",
+    lineup: "-",
     p1: "-",
     p2: "-",
     p3: "-",
@@ -374,6 +376,7 @@ function applySimProgress(data) {
     levelId: data.levelId || simStats.value.levelId,
     bossName: data.bossName || simStats.value.bossName,
     level: data.level || simStats.value.level,
+    lineup: data.lineup || simStats.value.lineup,
     done,
     wins: data.wins == null ? simStats.value.wins : String(data.wins),
     rate: data.rate || simStats.value.rate,
@@ -713,6 +716,16 @@ onUnmounted(() => {
   text-align: right;
   font-size: 13px;
   font-weight: 600;
+}
+
+.sim-row.is-wrap {
+  align-items: flex-start;
+}
+
+.sim-row.is-wrap strong {
+  overflow: visible;
+  white-space: normal;
+  word-break: break-all;
 }
 
 .sim-tip {

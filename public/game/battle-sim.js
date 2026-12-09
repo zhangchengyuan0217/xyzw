@@ -522,23 +522,6 @@
     return window.__doorTrialSnapshot;
   }
 
-  function skillList(value, into) {
-    if (Array.isArray(value)) {
-      value.forEach(function (item) {
-        skillList(item, into);
-      });
-      return;
-    }
-    if (typeof value === "number" && value > 0 && into.indexOf(value) < 0) into.push(value);
-  }
-
-  function activeSkillId(hero) {
-    var value = hero.activeSkill || hero.confActiveSkill;
-    if (typeof value === "number") return value;
-    if (value && typeof value === "object") return value.id || value.skillId || 0;
-    return 0;
-  }
-
   function cloneDoorSide(side, Team, Attr) {
     var copy = Object.assign({}, side);
     var team = new Team();
@@ -569,75 +552,20 @@
     return copy;
   }
 
-  async function currentDoorLeft(snapshot, probe, Team, Attr) {
-    var rob = modules().GET_MODULE(10157);
-    var slots = [];
-    if (rob && rob.deployData && typeof rob.deployData.getTeam === "function") {
-      var loaded = await rob.deployData.getTeam();
-      if (loaded && rob.deployData._team && rob.deployData._team.forEach) {
-        rob.deployData._team.forEach(function (id, slot) {
-          slots.push([slot, id]);
-        });
-      }
-    }
-    if (!slots.length) {
-      probe.leftTeam.team.forEach(function (member, slot) {
-        slots.push([slot, member.id]);
-      });
-    }
-    var heroes = modules().GET_MODULE(1001).heroesByServer || [];
-    var team = new Team();
-    slots.forEach(function (pair) {
-      var slot = pair[0];
-      var id = pair[1];
-      var hero = null;
-      for (var i = 0; i < heroes.length; i += 1) {
-        if (heroes[i].heroId === id) {
-          hero = heroes[i];
-          break;
-        }
-      }
-      if (!hero) return;
-      var skills = [];
-      skillList(hero.skill, skills);
-      skillList(hero.appendSkill, skills);
-      var hp = Math.floor(Number(hero.hp) || 0);
-      team.set(slot, {
-        id: id,
-        type: 0,
-        index: slot,
-        level: hero.level,
-        attack: Math.floor(Number(hero.attack) || 0),
-        defense: Math.floor(Number(hero.defense) || 0),
-        hp: hp,
-        curHp: hp,
-        curEnergy: -1,
-        speed: 0,
-        color: hero.color,
-        star: hero.star,
-        order: hero.order,
-        skin: hero.useSkin || 0,
-        skinName: "",
-        activeSkill: activeSkillId(hero),
-        attribute: new Attr(),
-        enchantMap: new Attr(),
-        skill: skills,
-        recordFlag: false,
-        redQuenchCnt: typeof hero.getQuenchNumByColor === "function" ? hero.getQuenchNumByColor(6) : 0,
-        power: Math.floor(Number(hero.power) || 0),
-        enchantGroupCnt: 0,
-      });
-    });
-    if (!team.size) return null;
+  function currentDoorLeft(probe, Team, Attr) {
     var live = probe.leftTeam;
-    var side = reviveSide(snapshot.leftTeam, Team, Attr);
-    side.team = team;
-    ["roleId", "power", "name", "headImg", "tapAttack", "weaponId", "weaponActiveLevelId", "lordSkinId", "petId", "petUId", "petEvo", "petActiveSkillId", "legacyColor"].forEach(function (key) {
-      if (live[key] != null) side[key] = live[key];
+    if (!live || !live.team || typeof live.team.forEach !== "function") return null;
+    var side = cloneDoorSide(live, Team, Attr);
+    var labels = [];
+    side.team.forEach(function (member) {
+      if (!member || !member.id) return;
+      labels.push(member.id + " 攻" + Math.floor(Number(member.attack) || 0));
     });
-    side.lordSkill = (live.lordSkill || []).slice();
-    side.petPassiveSkillIds = (live.petPassiveSkillIds || []).slice();
-    if (rob && rob.deployData && rob.deployData._weaponId) side.weaponId = rob.deployData._weaponId;
+    if (!labels.length) return null;
+    var role = window.ROLE || {};
+    side.name = role.name || live.name || "";
+    side.roleId = role.roleId || role.id || live.roleId || 0;
+    side.lineupLabel = labels.join(" / ");
     return side;
   }
 
@@ -645,7 +573,7 @@
     var options = new probe.options.constructor();
     options.set("RobDoor", true);
     return {
-      id: snapshot.id,
+      id: 0,
       mode: snapshot.mode,
       version: snapshot.version,
       maxRound: snapshot.maxRound,
@@ -678,7 +606,7 @@
       tip("当前阵容还没准备好");
       return;
     }
-    var leftTeam = await currentDoorLeft(snapshot, probe, Team, Attr);
+    var leftTeam = currentDoorLeft(probe, Team, Attr);
     if (!leftTeam) {
       tip("当前阵容还没准备好");
       return;
@@ -694,6 +622,7 @@
     if (total > 10000) total = 10000;
     for (var i = 1; i <= total && running; i += 1) {
       var battle = buildDoorBattle(snapshot, probe, Attr, Team, leftTeam);
+      battle.id = i;
       battle.randomSeed = i;
       battle.result = doorResultStub(resultSample);
       battle.result.memoMode = memoMode;
@@ -703,7 +632,8 @@
         kind: "door",
         done: i,
         wins: wins.length,
-        level: leftTeam.name || "",
+        level: (leftTeam.name || "-") + (leftTeam.roleId ? " #" + leftTeam.roleId : ""),
+        lineup: leftTeam.lineupLabel || "-",
       });
       await wait(5);
     }
