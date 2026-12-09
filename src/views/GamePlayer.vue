@@ -111,7 +111,7 @@
               v-model.number="simCount"
               type="number"
               min="1"
-              max="9999"
+              :max="simKind === 'door' ? 99 : 9999"
               :disabled="simRunning"
               @change="sendSimCount"
             />
@@ -196,6 +196,7 @@ const simKinds = [
   { id: "weird", label: "怪异塔" },
   { id: "deepsea", label: "灯神" },
   { id: "nightmare", label: "十殿" },
+  { id: "door", label: "战前试炼" },
 ];
 const simOpen = ref(false);
 const simRunning = ref(false);
@@ -218,6 +219,12 @@ const simRows = computed(() => {
       { label: "一星", value: stats.p1 },
       { label: "二星", value: stats.p2 },
       { label: "三星", value: stats.p3 },
+    ];
+  }
+  if (simKind.value === "door") {
+    return [
+      { label: "已模拟", value: stats.done },
+      { label: "通过次数", value: stats.wins },
     ];
   }
   if (simKind.value === "push") {
@@ -268,7 +275,13 @@ function sendBoard(targetWindow = gameFrame.value?.contentWindow) {
   postPeachBoard(targetWindow, boardRunning.value);
 }
 
+function clampDoorCount() {
+  const count = Math.floor(Number(simCount.value));
+  simCount.value = count > 0 && count < 100 ? count : 10;
+}
+
 function sendSimCount(targetWindow = gameFrame.value?.contentWindow) {
+  if (simKind.value === "door") clampDoorCount();
   postBattleSim(targetWindow, { act: "setCount", value: simCount.value });
 }
 
@@ -324,6 +337,8 @@ function selectSimKind(kind) {
   simKind.value = kind;
   simTip.value = "";
   simStats.value = emptyStats();
+  if (kind === "door" && !(simCount.value > 0 && simCount.value < 100)) simCount.value = 10;
+  sendSimCount();
   requestSimInfo();
 }
 

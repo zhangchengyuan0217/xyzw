@@ -465,6 +465,187 @@
     }
   }
 
+  function copyMember(member) {
+    var copy = {};
+    Object.keys(member).forEach(function (key) {
+      var value = member[key];
+      if (value && typeof value.forEach === "function" && typeof value.set === "function") {
+        var map = new value.constructor();
+        value.forEach(function (item, itemKey) {
+          map.set(itemKey, item);
+        });
+        copy[key] = map;
+        return;
+      }
+      copy[key] = Array.isArray(value) ? value.slice() : value;
+    });
+    return copy;
+  }
+
+  function copyTeam(team) {
+    var copy = new team.constructor();
+    team.forEach(function (member, key) {
+      copy.set(key, copyMember(member));
+    });
+    return copy;
+  }
+
+  function combatPower(stat) {
+    return stat.attack + stat.defense * 0.76 + stat.hp * 0.21;
+  }
+
+  function doorResultStub(sample) {
+    if (sample && typeof sample.constructor === "function") {
+      try {
+        var stub = new sample.constructor();
+        if (stub && stub.memoMode == null) stub.memoMode = 0;
+        if (stub && stub.memoMode != null) return stub;
+      } catch (error) {
+        /* 构造失败时退回一份只带演算标记的对象。 */
+      }
+    }
+    return { memoMode: sample && sample.memoMode != null ? sample.memoMode : 0 };
+  }
+
+  async function runDoor() {
+    var configs = load("../../../../../launcher/config/Configs");
+    var door = configs.RobDoorGodsConf && configs.RobDoorGodsConf.config;
+    var templates = configs.RobMonsterTemplateConf && configs.RobMonsterTemplateConf.list;
+    if (!door || !templates) {
+      tip("未找到战前试炼配置");
+      return;
+    }
+    var group = templates.filter(function (item) {
+      return item.templateGroup === door.templateGroup;
+    });
+    if (!group.length) {
+      tip("未找到战前试炼阵容");
+      return;
+    }
+    var heroes = modules().GET_MODULE(1001).heroesByServer || [];
+    var bases = [];
+    for (var index = 0; index < group.length; index += 1) {
+      var template = group[index];
+      var hero = null;
+      for (var heroIndex = 0; heroIndex < heroes.length; heroIndex += 1) {
+        if (heroes[heroIndex].heroId === template.heroId) {
+          hero = heroes[heroIndex];
+          break;
+        }
+      }
+      if (!hero || typeof hero.getMaxLevelAndStarAttr !== "function") {
+        tip("武将数据还没准备好，无法演算战前试炼");
+        return;
+      }
+      bases.push({ template: template, stat: hero.getMaxLevelAndStarAttr() });
+    }
+    var naked = 0;
+    bases.forEach(function (item) {
+      naked += combatPower(item.stat);
+    });
+    if (!(naked > 0) || !(door.power > 0)) {
+      tip("战前试炼战力无效，无法演算");
+      return;
+    }
+    var scale = door.power / naked;
+    var options = levelBattle();
+    var source = options.battleData;
+    var sample = source.leftTeam.team.get(0) || source.leftTeam.team.values().next().value;
+    if (!sample) {
+      tip("当前阵容还没准备好");
+      return;
+    }
+    var Attr = sample.attribute.constructor;
+    var right = new source.leftTeam.team.constructor();
+    bases.forEach(function (item) {
+      var template = item.template;
+      var artifact = configs.ArtifactConf.getById(template.artifactId);
+      var attrs = new Attr();
+      var skills = [];
+      if (artifact) {
+        (artifact.attrs || []).forEach(function (attr) {
+          attrs.set(attr.type, attr.value);
+        });
+        (artifact.passiveSkill || []).forEach(function (skill) {
+          skills.push(skill);
+        });
+      }
+      if (template.pearlSkill) skills.push(template.pearlSkill);
+      var hp = Math.floor(item.stat.hp * scale);
+      right.set(template.heroFormation, {
+        id: template.heroId,
+        type: 0,
+        index: template.heroFormation,
+        level: template.herolv,
+        attack: Math.floor(item.stat.attack * scale),
+        defense: Math.floor(item.stat.defense * scale),
+        hp: hp,
+        curHp: hp,
+        speed: Math.max(1, Math.floor(item.stat.speed)),
+        curEnergy: -1,
+        color: sample.color,
+        star: template.heroStar,
+        order: template.heroFormation,
+        skin: template.heroSkin || 0,
+        skinName: "",
+        activeSkill: 0,
+        attribute: attrs,
+        enchantMap: new Attr(),
+        skill: skills,
+        recordFlag: false,
+        redQuenchCnt: template.heroRedQuench,
+        power: 0,
+        enchantGroupCnt: 0,
+      });
+    });
+    var weaponTemplate = null;
+    var petTemplate = null;
+    group.forEach(function (item) {
+      if (item.weaponActiveId) weaponTemplate = item;
+      if (item.petStarId) petTemplate = item;
+    });
+    var weapon = weaponTemplate ? configs.WeaponActiveConf.getById(weaponTemplate.weaponActiveId) : null;
+    var pet = petTemplate ? configs.PetStarConf.getById(petTemplate.petStarId) : null;
+    var rob = modules().GET_MODULE(10157);
+    var resultSample = rob && rob.robData && rob.robData.doorResp && rob.robData.doorResp.battleData
+      ? rob.robData.doorResp.battleData.result
+      : null;
+    var battle = Object.assign({}, source, {
+      leftTeam: Object.assign({}, source.leftTeam, { team: copyTeam(source.leftTeam.team) }),
+      rightTeam: Object.assign({}, source.rightTeam, {
+        team: right,
+        power: door.power,
+        name: "战前试炼",
+        weaponId: weapon ? weapon.weaponId : 0,
+        weaponActiveLevelId: weapon ? weapon.weaponLevel : 0,
+        lordSkill: [],
+        petId: pet ? pet.petId : 0,
+        petEvo: pet ? pet.evolution : 0,
+        petActiveSkillId: 0,
+        petPassiveSkillIds: [],
+      }),
+      options: new Map(),
+      mode: 1,
+      maxRound: 15,
+    });
+    var wins = [];
+    var total = simCount();
+    if (!(total > 0)) total = 10;
+    if (total >= 100) total = 99;
+    for (var i = 1; i <= total && running; i += 1) {
+      battle.randomSeed = i;
+      battle.result = doorResultStub(resultSample);
+      var result = await fightData(battle);
+      if (result && result.isWin) wins.push(i);
+      report({
+        kind: "door",
+        done: i,
+        wins: wins.length,
+      });
+      await wait(5);
+    }
+  }
+
   async function runNightmare(level) {
     var list = load("../../../../../launcher/config/Configs").NightMareStarConf.list;
     var conf = list && list[level];
@@ -516,6 +697,7 @@
     weird: runWeird,
     deepsea: runDeepsea,
     nightmare: runNightmare,
+    door: runDoor,
   };
 
   function infoFor(kind) {
@@ -533,6 +715,7 @@
           ? Object.assign({ kind: "weird", level: "第 " + weird.towerId + " 层" }, weirdBonus(weird.days))
           : { kind: "weird" };
       }
+      if (kind === "door") return { kind: "door", level: "战前试炼" };
     } catch (error) {
       return { kind: kind, error: error.message };
     }
